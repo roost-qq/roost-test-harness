@@ -231,6 +231,17 @@ function stepTools(step) {
   if (Array.isArray(step.tool)) return step.tool.map(t => ({ tool: t, arguments: step.arguments ?? {} }));
   return [{ tool: step.tool || 'mock_tool', arguments: step.arguments ?? {} }];
 }
+const REVIEW_PROMPT_MARK = '你在做发送前审核：下面这段话马上要发到 QQ 上';
+function isReviewRequest(body) {
+  if (!Array.isArray(body?.messages)) return false;
+  for (const m of body.messages) {
+    if (m?.role !== 'user') continue;
+    const txt = typeof m.content === 'string' ? m.content
+      : Array.isArray(m.content) ? m.content.map(x => (typeof x === 'string' ? x : x?.text || '')).join('\n') : '';
+    if (txt.includes(REVIEW_PROMPT_MARK)) return true;
+  }
+  return false;
+}
 function classifyRequest(body) {
   // Anthropic 的 system 在顶层；OpenAI 的 system 在 messages[].role === 'system'
   const parts = [];
@@ -246,6 +257,7 @@ function classifyRequest(body) {
   }
   const sys = parts.join('\n');
   if (/create a concise title|generate a (?:concise )?title|会话标题/i.test(sys)) return 'title';
+  if (isReviewRequest(body)) return 'review';
   return 'main';
 }
 function toolErrorFromMessages(protocol, messages) {
@@ -389,6 +401,7 @@ function matchCondition(when, protocol, body, turn, userText, scenarioId) {
       : userText.toLowerCase().includes(String(when.match).toLowerCase());
     if (!ok) return false;
   }
+  if (when.review !== undefined && isReviewRequest(body) !== Boolean(when.review)) return false;
   if (when.model && body.model && String(when.model) !== String(body.model)) return false;
   return true;
 }
@@ -398,6 +411,30 @@ function scenarioDecision(scenarioId, body) {
   // 辅助「生成会话标题」请求含原始输入文本，不能消费队列/规则或推进 turn
   if (classifyRequest(body) === 'title') return { patch: {}, info: null };
   const protocol = detectProtocol(body);
+  // 发送前审核请求：不消费主队列、不推进 turn，且只匹配显式声明 when.review 的规则，
+  // 防止提示词末尾附带的原文误命中普通台词规则而返回非 JSON（bad_json 全拦）。
+  if (isReviewRequest(body)) {
+    const rules = Array.isArray(sc.rules) ? sc.rules : [];
+    const userText = extractLastUserText(protocol, body.messages);
+    for (let i = 0; i < rules.length; i++) {
+      const when = rules[i].when;
+      if (!when || when.review === undefined) continue;
+      if (!matchCondition(when, protocol, body, 0, userText, scenarioId)) continue;
+      const patch = sanitizePatch(rules[i].then || {});
+      const info = { scenario: scenarioId, source: 'rule', ruleIndex: i, review: true, matched: when };
+      runtime.lastMatch[scenarioId] = info;
+      broadcast('scenario', info);
+      return { patch, info };
+    }
+    const passPatch = {
+      outputMode: 'text', useCustom: true,
+      customText: '{"verdict":"pass","dims":[],"reason":"mock default pass"}',
+      thinkingMs: 0, thinkingText: '', chunkDelayMs: 0, stream: true,
+    };
+    const info = { scenario: scenarioId, source: 'review-default-pass', review: true };
+    runtime.lastMatch[scenarioId] = info;
+    return { patch: passPatch, info };
+  }
   const turn = (runtime.turn[scenarioId] || 0) + 1;
   runtime.turn[scenarioId] = turn;
   // 一次性队列优先于规则

@@ -14,7 +14,17 @@
 - 可编程控制：`agent-client.mjs`（`callAnthropic/callOpenAI/saveScenario/pushQueue/waitFor/streamEvents/getDetail/snapshot`）；单请求覆盖走 `X-Roost-Mock-Config`（base64 JSON）/ `X-Roost-Mock-Preset` / body `metadata.roost_mock`
 - 启动：双击 `mock-live/start.cmd`，或 `node mock-live/server.mjs`；停止：`mock-live/stop.cmd`；`launch.cmd` 用本地模拟 AI 拉起 Roost Desktop
 
-测试脚本（均在 `mock-live/`，按需在对应前置就绪后运行）：
+**一键直测本地最新 `dsh-roost` 源码（推荐，免打包、免手动同步内核、不改桌面 asar）**：
+
+```bash
+node mock-live/run-suite.mjs                 # 自动拉起 mock-live + 框架 --mock，串跑「关审核基线 + 默认审核开启」两轮
+node mock-live/run-suite.mjs --review=on     # 只跑默认审核开启轮
+node mock-live/run-suite.mjs --desktop       # 追加桌面全链路（协议矩阵 + Electron UI）
+```
+
+原理：脚本先增量 `build-ts` 被测源码树（默认 `../douluo/dsh-roost`，可用 `DSH_SOURCE_DIR` 覆盖），复制真实目录到 `fixture/kernel-root/node_modules/dsh-roost`，再预写测试 profile 的 `package.json` 与 `node_modules`（自定义 bundle 名 `roost-kernel-under-test` + 本地 `dsh-roost` 副本），绕过打包版 `app.asar` 内置的旧 `dsh-roost`（桌面 bootstrap 会清理外部 `ROOST_DESKTOP_KERNEL_ROOT`，单设该变量无效）。`server.mjs` 原生识别发送前审核请求（标 `requestKind:'review'`，不抢主轮断言、不推普通剧本 turn，默认回 `{"verdict":"pass",...}`，可用 `when:{review:true}` 规则自定义审核拦截）。
+
+测试脚本（均在 `mock-live/`，除 `run-suite.mjs` 自动拉起前置外，单独运行其它脚本需对应前置就绪）：
 
 | 脚本 | 覆盖 |
 |---|---|
