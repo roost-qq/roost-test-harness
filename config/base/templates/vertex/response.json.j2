@@ -1,0 +1,36 @@
+{% import "usage/macros.j2" as u -%}
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "{% if generated_text %}{{ generated_text }}{% else %}This is a Vertex AI mock response. Request received at {{ iso_timestamp() }}.{% endif %}"
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0,
+      "safetyRatings": [
+        {
+          "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+          "probability": "NEGLIGIBLE"
+        },
+        {
+          "category": "HARM_CATEGORY_HATE_SPEECH",
+          "probability": "NEGLIGIBLE"
+        },
+        {
+          "category": "HARM_CATEGORY_HARASSMENT",
+          "probability": "NEGLIGIBLE"
+        },
+        {
+          "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+          "probability": "NEGLIGIBLE"
+        }
+      ]
+    }
+  ],
+  "usageMetadata": {{ u::gemini(o=usage_override, input=10, output=8, reasoning=22) }}
+}

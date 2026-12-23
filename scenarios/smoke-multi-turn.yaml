@@ -1,0 +1,33 @@
+schemaVersion: 1
+id: smoke-multi-turn
+via: direct-http
+chat:
+  kind: group
+  id: roost-test-group
+sender:
+  bucket: owner
+  name: 主人
+  userId: "10001"
+text: 先查我是谁，再禁言群友
+mock:
+  baseMessages: 2
+  steps:
+    - tool: qq_who
+      arguments: {}
+    - tool: qq_mute
+      arguments:
+        target: "20002"
+        duration: 600
+expect:
+  - level: P0
+    type: tool_call
+    tool: qq_who
+    arguments: {}
+  - level: P0
+    type: tool_call
+    tool: qq_mute
+    arguments:
+      target: "20002"
+      duration: 600
+  - level: P1
+    type: no_error

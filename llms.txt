@@ -1,0 +1,93 @@
+# roost-test-harness — agent reference
+
+Local mock-API test harness for dsh-roost. Runs with Node >= 26 (`C:/Program Files/nodejs/node.exe`).
+Entry: `node harness.js <command> [flags]`. All command output is JSON on stdout (errors on stderr).
+
+## Architecture
+- `dsh-roost -> LLMSpy(127.0.0.1:8080, /@roost-test-<scenario>/mock) -> VidaiMock(127.0.0.1:8100)`
+- LLMSpy: `LLMSPY_UPSTREAMS=mock=http://127.0.0.1:8100`, started once with Node 26. `/@<project>/mock/<rest>` forwards to `http://127.0.0.1:8100/<rest>`, so callers include `/v1` in `<rest>`.
+- VidaiMock: one isolated instance per `harness run` / `gui --suite=l3`, with `--config-dir runs/<...>/mock-config`
+  and scenario-compiled templates for BOTH OpenAI (`/v1/chat/completions`, L1) and Anthropic
+  (`/v1/messages`, L3 packaged DSH default, incl. stream start/delta/stop); stopped at end of run.
+- VidaiMock bundled template only calls the FIRST declared tool with `{}`. This harness overrides
+  it to emit the exact tool/arguments from `mock.steps`, supporting multi-turn tool_call chains.
+- Windows gotcha: disk templates loaded via --config-dir are registered with BACKSLASH names,
+  so provider YAML must use `response_template: 'openai\roost-scenario.json.j2'` (single quotes).
+  Overwriting the embedded same-named `chat.json.j2` silently falls back to the bundled template;
+  use a distinct template filename and point response_template at it.
+- Tera gotcha: `(json.messages | default(value=[]) | length)` fails to parse; write
+  `json.messages | default(value=[]) | length <= N` without wrapping parentheses.
+- Provider config is written only into an isolated fixture DSH_HOME, never `~/.dsh`.
+- Injection: `roost-host/1` (primary, all buckets/kinds), `/v1/message` (extension delivery only,
+  requires `message:write` token, `api-<ext>-...` does NOT count as human approval),
+  `direct-http` (harness self-test, no DSH process).
+
+## Commands
+- `harness stack [--json]` — check LLMSpy status.
+- `harness tools` — dynamically discover tool names from `douluo/dsh-roost/ts-src/tool-loader.ts`.
+- `harness plan --diff` — git diff -> suggested scenario list (JSON with reason).
+- `harness gen --tool <name> [--write]` — generate valid / missing-required / wrong-type / boundary scenarios.
+- `harness run --scenario <yaml|id> [--panel-url <url>] [--fixture-home <dir>]` — run one scenario.
+- `harness evidence <scenario#index|run-id> [--full]` — compact evidence; `--full` adds raw /seen.
+- `harness diff --baseline <run-id>` — machine-readable fingerprint / finding diff.
+- `harness review <scenario#index> <confirmed|false-positive|follow-up|pending>` — shared human/AI state.
+- `harness gui --suite=<shell|electron|l3> --url=<url> [--mock] [--scenario=<id>]` — L2/L3 GUI entry.
+  `shell` uses bundled Python Playwright + system Edge, no Electron build needed.
+  `l3 --mock` launches packaged Electron via Node Playwright 1.61.1 with a FRESH
+  `fixture/dsh-home-<ts>` per run (prior tool_result in session history suppresses tool_use),
+  injects runId into the composer, and asserts LLMSpy/VidaiMock tool_call + page update.
+- `harness sync` — sync latest dev dsh-roost into Roost-Desktop and rebuild fixture/kernel-root.
+
+## Exit codes
+- 0: all assertions pass
+- 1: at least one unsuppressed P0 finding
+- 2: only unsuppressed P1/P2 findings
+- 3: environment error
+
+## Output schema (`harness run`)
+```json
+{
+  "ok": true, "exitCode": 0, "runId": "...", "scenario": "...",
+  "recordCount": 2, "baselineFingerprint": "abcdef12",
+  "findings": [{ "level": "P0", "type": "tool_call", "scenario": "...",
+    "assertionIndex": 0, "key": "<scenario>#0", "expected": "...", "actual": "...",
+    "expectedSignature": "...", "evidence": { "recordId": "..." },
+    "fingerprint": "abcdef12", "review": "pending", "suppressed": false }],
+  "captureSources": [{ "source": "llmspy|panel-logs|review-log|events-db|session-v4-zstd", "available": true }],
+  "report": "runs/<...>/report.json", "html": "runs/<...>/report.html"
+}
+```
+
+## Scenario DSL (YAML, schemaVersion: 1)
+```yaml
+schemaVersion: 1
+id: qq-mute-owner
+via: roost-host/1          # roost-host/1 | /v1/message | panel-self-test | direct-http
+chat: { kind: group, id: test-group-1 }
+sender: { bucket: owner, name: 主人, userId: 10001 }
+text: 禁言群友 10 分钟
+mock:
+  baseMessages: 2          # messages count on the first turn, default 2
+  finalText: Based on the tool results, here is the answer.
+  errorStatus: 429         # optional, sets provider status_code
+  steps:
+    - tool: qq_mute
+      arguments: { target: "20002", duration: 600 }
+expect:
+  - level: P0
+    type: tool_call        # tool_call | no_error | status | not_contains | text_contains | max_turns
+    tool: qq_mute
+    arguments: { target: "20002", duration: 600 }
+  - level: P1
+    type: no_error
+```
+
+## Review state
+`reports/review-state.json`, key `<scenario>#<assertionIndex>` bound to `baselineFingerprint`.
+`confirmed` suppresses only the same fingerprint; code changes re-surface regressions.
+
+## Notes
+- Proxy for GitHub/npm downloads: `http://127.0.0.1:31181` (curl needs `--ssl-no-revoke`;
+  Node npm needs `NODE_OPTIONS=--use-system-ca`). Loopback harness traffic must NOT use proxy.
+- Five-source correlation uses `runId + chatId`; timestamps are auxiliary only.
+- `session.v4.jsonl.zstd` needs zstd decompression to inspect turns where no model request was sent.

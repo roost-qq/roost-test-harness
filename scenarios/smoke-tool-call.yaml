@@ -1,0 +1,30 @@
+schemaVersion: 1
+id: smoke-tool-call
+via: direct-http
+chat:
+  kind: group
+  id: roost-test-group
+sender:
+  bucket: owner
+  name: 主人
+  userId: "10001"
+text: 禁言群友 10 分钟
+mock:
+  baseMessages: 2
+  steps:
+    - tool: qq_mute
+      arguments:
+        target: "20002"
+        duration: 600
+expect:
+  - level: P0
+    type: tool_call
+    tool: qq_mute
+    arguments:
+      target: "20002"
+      duration: 600
+  - level: P0
+    type: no_error
+  - level: P1
+    type: status
+    status: 200

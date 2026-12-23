@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roost 本地模拟 AI · 控制台</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #171a23; --panel2: #1e222e; --border: #2b3040;
+    --text: #e6e9f2; --muted: #8f97ad; --accent: #5b9cff; --ok: #3ddc97;
+    --warn: #ffb84d; --err: #ff6b7a; --mono: ui-monospace, Consolas, "Cascadia Code", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .badge.on .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .badge.off .dot { background: var(--err); }
+  .spacer { flex: 1; }
+  button { background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 7px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #244b86; border-color: #3a6fbc; }
+  button.danger { background: #5a2630; border-color: #8c3b4a; }
+  button.small { padding: 3px 8px; font-size: 12px; }
+  button.active { border-color: var(--accent); background: #1d3354; color: #cfe2ff; }
+  main { display: grid; grid-template-columns: 360px 1fr; gap: 14px; padding: 14px; align-items: start; }
+  section { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  section h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; display: flex; align-items: center; justify-content: space-between; }
+  .left { display: flex; flex-direction: column; gap: 14px; }
+  .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .presets button { font-size: 12px; }
+  label { display: block; margin: 9px 0 3px; font-size: 12px; color: var(--muted); }
+  input[type=text], input[type=number], select, textarea { width: 100%; background: #11141c; border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 8px; font: 13px var(--mono); }
+  textarea { min-height: 66px; resize: vertical; font-family: inherit; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .row label { margin: 8px 0 2px; }
+  .check { display: flex; align-items: center; gap: 7px; margin: 10px 0 2px; font-size: 13px; color: var(--text); }
+  .check input { accent-color: var(--accent); }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .req-layout { display: grid; grid-template-columns: 260px 1fr; gap: 12px; min-height: 420px; }
+  .req-list { max-height: 460px; overflow: auto; border-right: 1px solid var(--border); padding-right: 8px; }
+  .req-item { padding: 7px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
+  .req-item:hover { background: var(--panel2); }
+  .req-item.sel { background: #1d3354; border-color: #3a6fbc; }
+  .req-item .t { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+  .req-item .m { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+  pre { background: #0c0e14; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow: auto; max-height: 420px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; margin: 0; }
+  .toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  code { font-family: var(--mono); color: #9ecbff; }
+  .ok-text { color: var(--ok); }
+  .err-text { color: var(--err); }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } .req-layout { grid-template-columns: 1fr; } .req-list { max-height: 200px; border-right: none; border-bottom: 1px solid var(--border); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Roost 本地模拟 AI</h1>
+  <span id="badgeLlm" class="badge"><span class="dot"></span>LLM API</span>
+  <span id="badgeSpy" class="badge"><span class="dot"></span>LLMSpy 抓包</span>
+  <span id="badgeSoft" class="badge"><span class="dot"></span>软件接入</span>
+  <span class="spacer"></span>
+  <button id="btnSpyUi" class="small">打开抓包后台 ↗</button>
+  <button id="btnRefresh" class="small">刷新状态</button>
+</header>
+<main>
+  <div class="left">
+    <section>
+      <h2>预设 <span class="hint">一键切换测试形态</span></h2>
+      <div id="presets" class="presets"></div>
+      <div class="row" style="margin-top:10px">
+        <input type="text" id="presetName" placeholder="新预设名称">
+        <button id="btnSavePreset" class="small">存当前为预设</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>响应配置 <span class="hint">保存即生效，无需重启</span></h2>
+      <div class="row">
+        <div><label>思考时长 (ms)</label><input type="number" id="thinkingMs" min="0" step="100"></div>
+        <div><label>抖动 ±(ms)</label><input type="number" id="jitterMs" min="0" step="50"></div>
+      </div>
+      <label>思考文字（留空则只等待、不输出思考块）</label>
+      <textarea id="thinkingText"></textarea>
+      <div class="row">
+        <div><label>输出模式</label>
+          <select id="outputMode">
+            <option value="text">文本回复</option>
+            <option value="tool">工具调用（自动收敛）</option>
+            <option value="error">错误注入</option>
+            <option value="empty">空回复</option>
+          </select>
+        </div>
+        <div><label>逐字间隔 (ms)</label><input type="number" id="chunkDelayMs" min="0" step="5"></div>
+      </div>
+      <label class="check"><input type="checkbox" id="useCustom"> 使用自定义输出（否则用默认输出）</label>
+      <label>默认输出</label>
+      <textarea id="defaultText"></textarea>
+      <label>自定义输出</label>
+      <textarea id="customText" placeholder="填写任意测试文本 / Markdown / 代码块"></textarea>
+      <label class="check"><input type="checkbox" id="stream"> 流式输出（SSE）</label>
+      <label class="check"><input type="checkbox" id="structuredJson"> 强制 JSON 结构化输出</label>
+      <label class="check"><input type="checkbox" id="dropStream"> 流式中途断连（压测）</label>
+
+      <div id="toolBox">
+        <label>工具调用步骤 JSON（按顺序执行，见到 tool_result 后收敛）</label>
+        <textarea id="toolSteps" style="min-height:100px"></textarea>
+        <label>收敛后的最终文本</label>
+        <textarea id="toolThenText"></textarea>
+        <label class="check"><input type="checkbox" id="forceToolLoop"> 强制工具循环（压测防护）</label>
+      </div>
+      <div id="errorBox">
+        <div class="row">
+          <div><label>错误状态码</label><input type="number" id="errorStatus"></div>
+          <div><label>错误说明</label><input type="text" id="errorMessage"></div>
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:12px">
+        <button id="btnSave" class="primary">保存配置</button>
+        <button id="btnReset">恢复出厂默认</button>
+        <span id="saveMsg" class="hint"></span>
+      </div>
+    </section>
+
+    <section>
+      <h2>软件接入</h2>
+      <div id="softInfo" class="hint"></div>
+      <div class="toolbar" style="margin-top:10px">
+        <button id="btnMock" class="primary">切到模拟 API</button>
+        <button id="btnReal">切回原配置</button>
+        <button id="btnLaunch">启动测试桌面端</button>
+      </div>
+      <div class="hint" style="margin-top:6px">切换后需重启 Roost Desktop 才生效；原配置已自动备份。</div>
+    </section>
+  </div>
+
+  <div class="right">
+    <section>
+      <h2>模型实际收到的内容 <span id="seenCount" class="hint"></span></h2>
+      <div class="toolbar" style="margin-bottom:8px">
+        <button id="btnLoadSeen" class="small">刷新请求</button>
+        <button id="btnClearSeen" class="small">清空</button>
+        <button id="btnExportSeen" class="small">导出 JSON</button>
+        <button id="btnDiff" class="small">对比最近两次请求</button>
+        <span class="hint">点左侧条目查看完整 system / tools / messages / tool_call↔result</span>
+      </div>
+      <div class="req-layout">
+        <div id="reqList" class="req-list"></div>
+        <div>
+          <div id="viewTabs" class="tabs">
+            <button class="small active" data-tab="json">完整请求 JSON</button>
+            <button class="small" data-tab="conversation">对话视图</button>
+            <button class="small" data-tab="headers">请求头（脱敏）</button>
+            <button class="small" data-tab="raw">LLMSpy 原始抓包</button>
+          </div>
+          <pre id="detail">选择左侧一条请求查看详情…</pre>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let state = null, seenItems = [], selectedId = null, activeTab = 'json', lastDetail = null;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const j = await r.json();
+  if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+function badge(el, ok, text) {
+  el.className = 'badge ' + (ok ? 'on' : 'off');
+  el.innerHTML = `<span class="dot"></span>${text}`;
+}
+
+async function refreshState() {
+  state = await api('/api/state');
+  badge($('badgeLlm'), true, `LLM API :${state.ports.llm}`);
+  badge($('badgeSpy'), state.llmspy.online, state.llmspy.online ? `LLMSpy :${state.ports.llmspy}` : 'LLMSpy 未就绪');
+  badge($('badgeSoft'), state.software.mocked, state.software.mocked ? '软件已接入模拟' : '软件未接入');
+  $('btnSpyUi').onclick = () => window.open(state.llmspyUi, '_blank');
+  $('softInfo').innerHTML = state.software.mocked
+    ? `<span class="ok-text">已注入 roost-mock provider</span><br><code>${state.software.baseURL}</code>`
+    : `当前 <code>${state.software.patch}</code> 未注入模拟 provider`;
+  $('btnMock').disabled = state.software.mocked;
+  $('btnReal').disabled = !state.software.mocked || !state.software.backupExists;
+  renderPresets();
+  fillForm(state.active);
+}
+
+function fillForm(c) {
+  for (const k of ['thinkingMs','jitterMs','thinkingText','outputMode','chunkDelayMs','defaultText',
+    'customText','toolThenText','errorStatus','errorMessage']) {
+    if ($(k)) $(k).value = c[k] ?? '';
+  }
+  $('useCustom').checked = !!c.useCustom;
+  $('stream').checked = !!c.stream;
+  $('dropStream').checked = !!c.dropStream;
+  $('structuredJson').checked = !!c.structuredJson;
+  $('forceToolLoop').checked = !!c.forceToolLoop;
+  $('toolSteps').value = JSON.stringify(c.toolSteps || [], null, 2);
+  syncModeBoxes();
+}
+function syncModeBoxes() {
+  const m = $('outputMode').value;
+  $('toolBox').style.display = m === 'tool' ? '' : 'none';
+  $('errorBox').style.display = m === 'error' ? '' : 'none';
+}
+function readForm() {
+  let toolSteps;
+  try { toolSteps = JSON.parse($('toolSteps').value); } catch { throw new Error('工具步骤 JSON 格式错误'); }
+  if (!Array.isArray(toolSteps)) throw new Error('工具步骤必须是数组');
+  return {
+    thinkingMs: Number($('thinkingMs').value) || 0,
+    jitterMs: Number($('jitterMs').value) || 0,
+    thinkingText: $('thinkingText').value,
+    outputMode: $('outputMode').value,
+    chunkDelayMs: Number($('chunkDelayMs').value) || 0,
+    useCustom: $('useCustom').checked,
+    defaultText: $('defaultText').value,
+    customText: $('customText').value,
+    stream: $('stream').checked,
+    dropStream: $('dropStream').checked,
+    structuredJson: $('structuredJson').checked,
+    toolSteps,
+    toolThenText: $('toolThenText').value,
+    forceToolLoop: $('forceToolLoop').checked,
+    errorStatus: Number($('errorStatus').value) || 500,
+    errorMessage: $('errorMessage').value,
+  };
+}
+
+function renderPresets() {
+  $('presets').innerHTML = '';
+  for (const p of state.presets) {
+    const b = document.createElement('button');
+    b.textContent = p.name + (p.builtin ? '' : ' ✕');
+    b.title = p.builtin ? '应用内置预设' : '点击应用；右键删除自定义预设';
+    b.onclick = async () => {
+      const r = await post('/api/apply-preset', { id: p.id });
+      state.active = r.active; fillForm(r.active);
+      flash(`已应用「${p.name}」`);
+    };
+    if (!p.builtin) b.oncontextmenu = async e => {
+      e.preventDefault();
+      await api('/api/preset/' + encodeURIComponent(p.id), { method: 'DELETE' });
+      await refreshState(); flash('已删除预设');
+    };
+    $('presets').appendChild(b);
+  }
+}
+function flash(text) { $('saveMsg').textContent = text; setTimeout(() => { $('saveMsg').textContent = ''; }, 3000); }
+
+function renderSeen() {
+  $('seenCount').textContent = `共 ${seenItems.length} 条`;
+  $('reqList').innerHTML = '';
+  if (!seenItems.length) { $('reqList').textContent = '暂无请求，在 Roost Desktop 发一条消息试试'; return; }
+  for (const it of seenItems) {
+    const d = document.createElement('div');
+    d.className = 'req-item' + (selectedId === it.id ? ' sel' : '');
+    const time = new Date(it.ts).toLocaleTimeString('zh-CN', { hour12: false });
+    d.innerHTML = `<div class="t">${time} · ${it.protocol} · ${it.status}</div>` +
+      `<div class="m">${it.model} · ${it.messageCount} 条消息 · ${it.toolCount} 个工具${it.hasToolResult ? ' · 含 tool_result' : ''}</div>`;
+    d.onclick = () => { selectedId = it.id; renderSeen(); showDetail(); };
+    $('reqList').appendChild(d);
+  }
+}
+async function showDetail() {
+  if (!selectedId) return;
+  const r = await api('/api/seen?detail=' + encodeURIComponent(selectedId));
+  lastDetail = r.item;
+  if (!lastDetail) return;
+  if (activeTab === 'json') $('detail').textContent = JSON.stringify(lastDetail.body, null, 2);
+  else if (activeTab === 'conversation') $('detail').textContent = renderConversation(lastDetail.body);
+  else if (activeTab === 'headers') $('detail').textContent = JSON.stringify({ headers: lastDetail.headers || {}, decision: lastDetail.decision || null }, null, 2);
+  else {
+    try {
+      const t = await api('/api/llmspy/' + encodeURIComponent(selectedId) + '/conversation');
+      $('detail').textContent = typeof t === 'string' ? t : JSON.stringify(t, null, 2);
+    } catch (e) {
+      const d = await api('/api/llmspy/' + encodeURIComponent(selectedId));
+      $('detail').textContent = JSON.stringify(d, null, 2);
+    }
+  }
+}
+function renderConversation(b) {
+  const lines = [];
+  if (b.system) lines.push('=== SYSTEM ===\n' + (Array.isArray(b.system)
+    ? b.system.map(x => typeof x === 'string' ? x : x.text || '').join('\n') : b.system));
+  if (b.tools?.length) lines.push('=== TOOLS ===\n' + b.tools.map(t => t.function?.name || t.name).join(', '));
+  for (const m of b.messages || []) {
+    let body = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? m.tool_calls ?? '', null, 2);
+    lines.push(`=== ${m.role.toUpperCase()} ===\n${body}`);
+  }
+  return lines.join('\n\n');
+}
+async function loadSeen() {
+  const r = await api('/api/seen?limit=100');
+  seenItems = r.items;
+  if (!selectedId || !seenItems.some(x => x.id === selectedId)) selectedId = seenItems[0]?.id || null;
+  renderSeen();
+  if (selectedId) await showDetail();
+}
+
+$('outputMode').onchange = syncModeBoxes;
+$('btnSave').onclick = async () => {
+  try {
+    const active = (await post('/api/config', readForm())).active;
+    state.active = active; flash('已保存并立即生效');
+  } catch (e) { flash('保存失败：' + e.message); }
+};
+$('btnReset').onclick = async () => {
+  const r = await post('/api/config', state.defaults);
+  state.active = r.active; fillForm(r.active); flash('已恢复出厂默认');
+};
+$('btnSavePreset').onclick = async () => {
+  const name = $('presetName').value.trim();
+  if (!name) { flash('请填写预设名称'); return; }
+  const id = 'custom-' + Date.now().toString(36);
+  await post('/api/preset', { id, name, patch: readForm() });
+  $('presetName').value = '';
+  await refreshState(); flash('已保存预设：' + name);
+};
+$('btnMock').onclick = async () => {
+  await post('/api/software', { target: 'mock' });
+  await refreshState(); flash('已切到模拟 API，请重启 Roost Desktop');
+};
+$('btnReal').onclick = async () => {
+  await post('/api/software', { target: 'real' });
+  await refreshState(); flash('已恢复原配置，请重启 Roost Desktop');
+};
+$('btnLaunch').onclick = async () => {
+  const r = await post('/api/launch-desktop', {});
+  flash(`已启动 Roost Desktop (PID ${r.pid})`);
+};
+$('btnRefresh').onclick = () => refreshState();
+$('btnLoadSeen').onclick = () => loadSeen();
+$('btnClearSeen').onclick = async () => { await post('/api/seen/clear', {}); selectedId = null; await loadSeen(); };
+$('btnExportSeen').onclick = () => window.open('/api/seen/export', '_blank');
+$('btnDiff').onclick = async () => {
+  if (seenItems.length < 2) { $('detail').textContent = '至少需要两条请求才能对比'; return; }
+  const a = (await api('/api/seen?detail=' + encodeURIComponent(seenItems[0].id))).item.body;
+  const b = (await api('/api/seen?detail=' + encodeURIComponent(seenItems[1].id))).item.body;
+  const ma = JSON.stringify(a.messages || [], null, 2).split('\n');
+  const mb = JSON.stringify(b.messages || [], null, 2).split('\n');
+  const setA = new Set(ma), setB = new Set(mb);
+  const out = [
+    `最近请求 ${seenItems[1].id}  ->  当前请求 ${seenItems[0].id}`,
+    '--- 新增行（当前有、上次无）', ...mb.filter(x => !setA.has(x)).map(x => '+ ' + x),
+    '--- 移除行（上次有、当前无）', ...ma.filter(x => !setB.has(x)).map(x => '- ' + x),
+  ];
+  activeTab = 'json';
+  document.querySelectorAll('#viewTabs button').forEach(x => x.classList.toggle('active', x.dataset.tab === 'json'));
+  $('detail').textContent = out.join('\n');
+};
+for (const b of document.querySelectorAll('#viewTabs button')) {
+  b.onclick = () => {
+    activeTab = b.dataset.tab;
+    document.querySelectorAll('#viewTabs button').forEach(x => x.classList.toggle('active', x === b));
+    showDetail();
+  };
+}
+setInterval(() => { loadSeen().catch(() => {}); }, 4000);
+refreshState().then(loadSeen).catch(e => { $('detail').textContent = '加载失败：' + e.message; });
+</script>
+</body>
+</html>

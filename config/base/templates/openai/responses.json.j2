@@ -1,0 +1,121 @@
+{% import "usage/macros.j2" as u -%}
+{#
+   OpenAI Responses API (/v1/responses) response template.
+
+   The Responses API envelope differs from chat.completions:
+     - 35+ top-level fields, output[] array of typed items
+     - usage uses input_tokens/output_tokens (not prompt/completion)
+
+   Handles:
+     - Baseline message response
+     - Reasoning model response (o-series: output has "reasoning" + "message" items)
+     - Tool call response (output has "function_call" item)
+#}
+{% set is_reasoning = false %}
+{% if json.model is defined %}
+  {% if json.model is starting_with("o1") or json.model is starting_with("o3") or json.model is starting_with("o4") %}
+    {% set is_reasoning = true %}
+  {% endif %}
+{% endif %}
+
+{#
+   Tool-call branching must also terminate the agentic loop: once a tool RESULT
+   is in the history the mock has to synthesize text, otherwise a client
+   (Codex, ADK, LangGraph) calls the tool, feeds the result back, receives the
+   same tool call again, and loops forever.
+
+   The Responses API encodes a tool result as an `input` item of type
+   "function_call_output" — there is no role=="tool" message as in
+   chat.completions, so has_tool_result() (which scans message shapes) does not
+   apply. A plain Tera filter on the top-level `type` expresses it directly.
+
+   `input` is only filtered when it is an array: the API also accepts a bare
+   string (`"input": "hello"`), and Tera's filter() raises on a non-array,
+   which would turn a valid request into a 500.
+#}
+{% set has_tool_result = false %}
+{% if json.input is defined and json.input is iterable and json.input is not string %}
+  {% if json.input | filter(attribute="type", value="function_call_output") | length > 0 %}
+    {% set_global has_tool_result = true %}
+  {% endif %}
+{% endif %}
+{% set has_tools = false %}
+{% if json.tools is defined and json.tools | length > 0 and not has_tool_result %}
+  {% set has_tools = true %}
+{% endif %}
+{% set tool_name = "mock_function" %}
+{% if json.tools is defined and json.tools | length > 0 %}
+  {% if json.tools.0.name %}
+    {% set tool_name = json.tools.0.name %}
+  {% elif json.tools.0.function and json.tools.0.function.name %}
+    {% set tool_name = json.tools.0.function.name %}
+  {% endif %}
+{% endif %}
+
+{%- set resp_model = model | default(value=json.model | default(value='gpt-4o-mini')) -%}
+{%- set default_input = 18 -%}
+{%- if input_tokens is defined and input_tokens != "" %}{% set default_input = input_tokens | int %}{% endif -%}
+{
+  "id": "resp_{{ uuid() }}",
+  "object": "response",
+  "created_at": {{ timestamp() }},
+  "status": "completed",
+  "background": false,
+  "billing": {"payer": "developer"},
+  "completed_at": {{ timestamp() }},
+  "error": null,
+  "incomplete_details": null,
+  "instructions": {{ json.instructions | default(value="null") | json_encode() }},
+  "max_output_tokens": {{ json.max_output_tokens | default(value=50) }},
+  "model": {{ resp_model | json_encode() }},
+  "output": [
+{% if is_reasoning %}
+    {
+      "id": "rs_{{ uuid() }}",
+      "type": "reasoning",
+      "summary": []
+    },
+{% endif %}
+{% if has_tools %}
+    {
+      "id": "fc_{{ uuid() }}",
+      "type": "function_call",
+      "call_id": "call_mock_{{ random_int(min=1000, max=9999) }}",
+      "name": "{{ tool_name }}",
+      "arguments": "{\"city\":\"Paris\"}",
+      "status": "completed"
+    }
+{% else %}
+    {
+      "id": "msg_{{ uuid() }}",
+      "type": "message",
+      "role": "assistant",
+      "status": "completed",
+      "content": [
+        {
+          "type": "output_text",
+{#- After a tool result the reply is a synthesis of that result, not a generic
+    greeting. Mirrors the wording chat.json.j2 uses for the same case so both
+    OpenAI surfaces read consistently. -#}
+          "text": "{% if has_tool_result %}Based on the tool results, here is the answer.{% elif generated_text %}{{ generated_text }}{% else %}This is a mock response from VidaiMock Responses API.{% endif %}",
+          "annotations": []
+        }
+      ]
+    }
+{% endif %}
+  ],
+  "parallel_tool_calls": true,
+  "previous_response_id": {% if json.previous_response_id %}{{ json.previous_response_id | json_encode() }}{% else %}null{% endif %},
+  "reasoning": {"effort": "medium", "summary": null},
+  "service_tier": "default",
+  "store": true,
+  "temperature": 1.0,
+  "text": {"format": {"type": "text"}},
+  "tool_choice": "auto",
+  "tools": [],
+  "top_p": 1.0,
+  "truncation": "disabled",
+  "usage": {% if is_reasoning %}{{ u::responses(o=usage_override, input=default_input, output=153, reasoning=128) }}{% else %}{{ u::responses(o=usage_override, input=default_input, output=25) }}{% endif %},
+  "user": null,
+  "metadata": {}
+}

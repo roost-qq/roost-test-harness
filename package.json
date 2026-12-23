@@ -1,0 +1,14 @@
+{
+  "name": "roost-test-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local mock-API test harness for dsh-roost (L1 model chain / L2 GUI / L3 cross-layer)",
+  "scripts": {
+    "start:stack": "node harness.js stack start",
+    "stop:stack": "node harness.js stack stop"
+  },
+  "engines": {
+    "node": ">=26"
+  }
+}
