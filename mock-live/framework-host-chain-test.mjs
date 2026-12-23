@@ -17,7 +17,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import * as agent from './agent-client.mjs';
-import { HARNESS, DESKTOP_EXE, PLAYWRIGHT, NODE, prepareFixtureHome } from './fixture.mjs';
+import { HARNESS, DESKTOP_EXE, PLAYWRIGHT, NODE, prepareFixtureHome, ensureKernelDsh } from './fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const { _electron } = require(PLAYWRIGHT);
@@ -34,7 +34,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stage = (m) => process.stderr.write(`[framework-chain ${new Date().toISOString().slice(11, 19)}] ${m}\n`);
 const report = {
   ok: false, tag: TAG, startedAt: new Date().toISOString(),
-  steps: [], findings: [], cases: {}, ledger: {}, hostStatus: null,
+    steps: [], findings: [], cases: {}, ledger: {}, hostStatus: null,
+    kernel: null,
 };
 function flush() {
   report.finishedAt = new Date().toISOString();
@@ -52,7 +53,7 @@ function check(name, ok, detail) {
 function readHostToken() {
   const cfg = JSON.parse(fs.readFileSync(path.join(FRAMEWORK_ROOT, 'config', 'bots', 'main.json'), 'utf8'));
   if (!cfg.host?.token) throw new Error('framework host token missing');
-  return { token: cfg.host.token, url: `http://127.0.0.1:${cfg.host.port || 6807}` };
+  return { token: cfg.host.token, url: `http://127.0.0.1:${process.env.FRAMEWORK_HOST_PORT || cfg.host.port || 6807}` };
 }
 function readManifest() {
   const out = execFileSync(NODE, [path.join(HARNESS, 'harness.js'), 'tools'], {
@@ -62,7 +63,9 @@ function readManifest() {
   return JSON.parse(out);
 }
 
+const kernelInfo = ensureKernelDsh();
 const { env } = prepareFixtureHome(fixtureHome);
+report.kernel = kernelInfo;
 const hostCfg = readHostToken();
 const manifest = readManifest();
 const CONDITIONAL_TOOLS = new Set([

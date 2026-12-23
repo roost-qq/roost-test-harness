@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 import * as agent from './agent-client.mjs';
 import {
   HARNESS, KERNEL_ROOT, DESKTOP_EXE, PLAYWRIGHT, NODE,
-  prepareFixtureHome, assertMockModel,
+  prepareFixtureHome, assertMockModel, ensureKernelDsh,
 } from './fixture.mjs';
 
 const require = createRequire(import.meta.url);
@@ -46,16 +46,16 @@ function check(name, ok, detail, bucket = report.protocolCases) {
 }
 
 function prepareKernelAndManifest() {
-  const info = process.env.SKIP_KERNEL_SYNC === '1'
-    ? { synced: 0, kernelFiles: 0, source: 'pre-staged kernel-root (SKIP_KERNEL_SYNC=1)' }
-    : JSON.parse(execFileSync(NODE, [path.join(HARNESS, 'harness.js'), 'sync'], { encoding: 'utf8' }));
+  // 默认直接把 fixture 的 dsh-roost junction 到本地源码树并增量 build-ts，不再走会覆盖 upstream 的 sync
+  const info = ensureKernelDsh();
   const toolsJson = JSON.parse(execFileSync(NODE, [path.join(HARNESS, 'harness.js'), 'tools'], {
     encoding: 'utf8',
     env: { ...process.env, DSH_ROOST_DIR: process.env.DSH_ROOST_DIR || path.join(KERNEL_ROOT, 'node_modules', 'dsh-roost') },
   }));
   const pkg = JSON.parse(fs.readFileSync(path.join(KERNEL_ROOT, 'node_modules', 'dsh-roost', 'package.json'), 'utf8'));
-  report.kernel = { version: pkg.version, syncedFiles: info.synced, kernelFiles: info.kernelFiles,
-    source: info.source };
+  report.kernel = { version: pkg.version, mode: info.mode, head: info.head || null,
+    branch: info.branch || null, dirtyCount: info.dirtyCount ?? null,
+    sourceDir: info.sourceDir || null, kernelFiles: 0, source: info.sourceDir || info.mode };
   report.manifest = { count: toolsJson.count, names: toolsJson.names, dshPresets: toolsJson.dshPresets,
     always: toolsJson.always, groups: toolsJson.groups.map(g => ({ id: g.id, count: g.tools.length })) };
   return toolsJson;
