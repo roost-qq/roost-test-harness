@@ -13,4 +13,12 @@ hooks.mjs 依次用 11、47、101、307、20261227 各生成 100 次操作。每
 
 hook-mutations.mjs 先运行未变异基线，再分别包装真实注册表的调用边界。模拟丢失注销 token、忽略 owner 清理、重复分发、漏掉 clear 及入参污染。每次收缩都重新创建注册表。只有命中指定规则才记 killed。survived 表示未检测到，invalid 表示触发不同规则。默认报告位于 reports/hook-state.json 和 reports/hook-mutations.json，均使用 roost-harness/v1。时间戳不参与复现比较。退出码 0 为通过，1 为断言失败、变异幸存或无效，2 为基线或运行环境异常。
 
-集成时在 ci-fast 既有步骤之后依次运行两个 CLI，保留两份报告，任一非零阻断。无需修改服务端、现有套件分派器或产品检出。变异注入限于内存调用边界，结果不能外推为端到端模型权限覆盖率。
+## 快层接入
+
+在现有环境指定 DSH_ROOT、PLUGINS_ROOT、FRAMEWORK_ROOT 后，从仓库根执行：
+
+~~~sh
+node mock-live/v040/ci-fast.mjs
+~~~
+
+该命令先执行原五项，再跑状态回放与变异审计。reports/ci-fast.json 汇总七项，两个独立回执分别写到 reports/hook-state.json 与 reports/hook-mutations.json。CHAIN_OUT 只改汇总路径。子进程失败、超时、报告丢失或 ok 不为 true 均阻断。子报告由本轮重新生成，同一个检出不要并发写同一报告目录。原 run-suite.mjs 的 14 套件和既有参数不变，无需启动 Electron。变异注入限于内存调用边界，结果不能外推为端到端模型权限覆盖率。
