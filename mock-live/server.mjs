@@ -19,6 +19,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { shouldForwardReal, forwardReal } from './real-upstream.mjs';
+import { handleLlmGet } from './llm-get.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS = path.resolve(__dirname, '..');
@@ -43,7 +45,7 @@ const DEFAULT_CONFIG = {
   chunkDelayMs: 18,
   jitterMs: 0,
   stream: true,
-  outputMode: 'text',           // text | tool | error | empty
+  outputMode: 'text',           // text | tool | error | empty | real（仅 main 转发 Ollama）
   useCustom: false,
   defaultText: '这是本地模拟 AI 的默认回复。所有请求与工具调用均在后台完整可见。',
   customText: '',
@@ -875,15 +877,7 @@ async function handleOpenAI(req, res, body, cfg, rawText, pathname) {
 async function handleLlm(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const pathname = url.pathname;
-  if (req.method === 'GET' && (pathname === '/ping' || pathname === '/status')) {
-    writeJson(res, 200, { ok: true, service: 'roost-mock-live', config: state.active }); return;
-  }
-  if (req.method === 'GET' && pathname === '/v1/models') {
-    writeJson(res, 200, { object: 'list', data: [
-      { id: 'roost-test-model', name: 'Roost Mock Test Model (本地模拟·非官方)', object: 'model',
-        created: Math.floor(Date.now() / 1000), owned_by: 'roost-mock-live (local simulation, not official)' },
-    ] }); return;
-  }
+  if (handleLlmGet(req, pathname, { res, active: state.active, writeJson })) return;
   const rawText = await readJson(req);
   let body;
   try { body = JSON.parse(rawText); } catch {
@@ -897,11 +891,16 @@ async function handleLlm(req, res) {
   const cfg = effectiveConfig(req, body);
   // seq 在请求到达时分配，保证 waitFor(since=...) 按时间顺序语义正确
   const ctx = { resolution: cfg._resolution, seq: ++runtime.seenSeq };
+  if (shouldForwardReal(cfg, pathname, classifyRequest(body))) {
+    return await als.run(ctx, () => forwardReal({ req, res, body, rawText, pathname, recordSeen, safeHeaders, uid }));
+  }
+  // real 模式下 title/review 仍由 mock 确定性应答，不消费队列、不转发
+  const runCfg = cfg.outputMode === 'real' ? { ...cfg, outputMode: 'text' } : cfg;
   if (pathname === '/v1/messages' || pathname === '/v1/messages/stream') {
-    return await als.run(ctx, () => handleAnthropic(req, res, body, cfg, rawText));
+    return await als.run(ctx, () => handleAnthropic(req, res, body, runCfg, rawText));
   }
   if (pathname === '/v1/chat/completions' || pathname === '/v1/completions') {
-    return await als.run(ctx, () => handleOpenAI(req, res, body, cfg, rawText, pathname));
+    return await als.run(ctx, () => handleOpenAI(req, res, body, runCfg, rawText, pathname));
   }
   writeJson(res, 404, { error: { message: `mock-live: unsupported endpoint ${pathname}` } });
 }
