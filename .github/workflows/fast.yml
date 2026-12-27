@@ -1,0 +1,32 @@
+name: harness fast
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  fast:
+    name: PR 快层（静态对账 + 清单 + 不变量 + 属性）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: roost-test-harness }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/dsh-roost, path: douluo/dsh-roost }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/qq-bot-roost, path: douluo/bot }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/qq-bot-roost-plugins, path: douluo/qq-bot-roost-plugins }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: 运行快层门禁
+        working-directory: roost-test-harness
+        run: node mock-live/v040/ci-fast.mjs
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-fast-reports
+          path: roost-test-harness/reports/*.json

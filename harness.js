@@ -279,14 +279,8 @@ async function main() {
       process.exitCode = r.status ?? 3;
       return;
     }
-    case 'sync': {
-      const { spawnSync } = await import('node:child_process');
-      const r = spawnSync(process.execPath, [path.join(HARNESS_ROOT, 'sync-kernel.js')], { encoding: 'utf8' });
-      if (r.stdout) process.stdout.write(r.stdout);
-      if (r.stderr) process.stderr.write(r.stderr);
-      process.exitCode = r.status ?? 3;
-      return;
-    }
+    case 'sync':
+      return out({ ok: false, error: 'harness sync 已移除，改用 node mock-live/run-suite.mjs（profile 注入免同步内核）' });
     case 'tools': return out(discoverTools());
     default:
       return out({ usage: 'harness <stack|plan|gen|run|evidence|diff|review|tools|gui>', llmsTxt: path.join(HARNESS_ROOT, 'llms.txt') });

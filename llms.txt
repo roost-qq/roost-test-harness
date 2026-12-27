@@ -36,7 +36,6 @@ Entry: `node harness.js <command> [flags]`. All command output is JSON on stdout
   `l3 --mock` launches packaged Electron via Node Playwright 1.61.1 with a FRESH
   `fixture/dsh-home-<ts>` per run (prior tool_result in session history suppresses tool_use),
   injects runId into the composer, and asserts LLMSpy/VidaiMock tool_call + page update.
-- `harness sync` — sync latest dev dsh-roost into Roost-Desktop and rebuild fixture/kernel-root.
 
 ## Exit codes
 - 0: all assertions pass

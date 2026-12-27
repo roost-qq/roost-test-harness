@@ -1,0 +1,35 @@
+name: harness full
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# 合并门禁：需要 Windows 自托管 runner，且已预构建 0.4 桌面基座并通过环境变量提供路径：
+#   V040_SOURCE_DIR   —— 0.4 导出源码目录（含 .desktop-build 产物）
+#   ROOST_DESKTOP     —— 与 V040_SOURCE_DIR 相同
+#   PLAYWRIGHT        —— Playwright 1.61.1 路径
+# 托管 runner 不含 236MB exe / VS 工具链 / Electron 缓存，不能从此 workflow 从源码构建。
+jobs:
+  full:
+    name: 合并门禁（0.4 原生链路 + GUI + 矩阵 + 性能安全）
+    if: ${{ vars.HARNESS_SELF_HOSTED == '1' }}
+    runs-on: [self-hosted, windows]
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: roost-test-harness }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/dsh-roost, path: douluo/dsh-roost }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/qq-bot-roost, path: douluo/bot }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/qq-bot-roost-plugins, path: douluo/qq-bot-roost-plugins }
+      - name: 全链路 + 桌面 GUI + 矩阵 + 性能安全
+        working-directory: roost-test-harness
+        run: node mock-live/run-suite.mjs --desktop --matrix --audit
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-full-reports
+          path: roost-test-harness/reports/*.json

@@ -3,10 +3,9 @@
  * 一键测试入口：直接测本地最新源码，不打包、不手动同步内核。
  *
  * 用法（在 roost-test-harness 任意目录下均可）：
- *   node mock-live/run-suite.mjs                     # 默认：框架宿主链路 关审核 + 开默认审核 各一轮
- *   node mock-live/run-suite.mjs --review=on         # 只跑默认审核开启的一轮
- *   node mock-live/run-suite.mjs --desktop           # 追加桌面全链路 agent-dsh-full-test.mjs（协议15 + UI 9）
- *   node mock-live/run-suite.mjs --ui                # 追加框架消息页 UI 测试 framework-ui-verify.mjs
+ *   node mock-live/run-suite.mjs                     # 0.4 原生受管链路（直链被测 dsh-roost）
+ *   node mock-live/run-suite.mjs --builtin           # 改测 0.4 打包版内置内核
+ *   node mock-live/run-suite.mjs --desktop --matrix --ux --audit  # 全量分层门禁
  *   DSH_SOURCE_DIR=D:/path/dsh-roost node mock-live/run-suite.mjs   # 指定被测 dsh-roost 源码树
  *
  * 自动完成：
@@ -21,6 +20,10 @@ import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HARNESS, NODE, ensureKernelDsh } from './fixture.mjs';
+import {
+  V040_SRC, PLAYWRIGHT, NODE24, TSX_CLI, SCHEMA, BASELINE_FILE,
+  readReport, diffAgainstBaseline,
+} from './v040/common.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -102,13 +105,14 @@ async function ensureFrameworkMock() {
   throw new Error('框架 mock 60s 内未就绪');
 }
 
-function runStep(name, script, extraEnv = {}, outRel = null) {
+function runStep(name, script, extraEnv = {}, outRel = null, runner = null) {
   const reportPath = outRel ? path.join(HARNESS, 'reports', outRel) : null;
   const env = { ...process.env, ...extraEnv };
   if (reportPath) env.CHAIN_OUT = reportPath;
   log(`▶ ${name} 开始`);
   const t0 = Date.now();
-  const r = spawnSync(NODE, [path.join(HERE, script)], {
+  const [bin, prefix = []] = runner || [NODE, []];
+  const r = spawnSync(bin, [...prefix, path.join(HERE, script)], {
     cwd: HERE, env, stdio: 'inherit', timeout: 20 * 60 * 1000,
   });
   const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
@@ -131,10 +135,10 @@ function runStep(name, script, extraEnv = {}, outRel = null) {
   return { name, script, ...summary };
 }
 
+const KERNEL_MODE = has('--builtin') ? 'builtin' : 'injected';
+
 async function main() {
   const results = [];
-  const runChainOff = reviewArg === 'off' || reviewArg === 'both';
-  const runChainOn = reviewArg === 'on' || reviewArg === 'both';
   try {
     log('0) 准备被测 dsh-roost 源码（增量 build-ts + junction 链接，不打包）');
     const k = ensureKernelDsh();
@@ -142,25 +146,48 @@ async function main() {
     await ensureMockLive();
     const fw = await ensureFrameworkMock();
 
-    if (runChainOff) {
-      results.push(runStep('框架宿主全链路（关审核基线）', 'framework-host-chain-test.mjs',
-        { CHAIN_REVIEW: 'off', FRAMEWORK_HOST_PORT: String(fw.hostPort) }, 'suite-chain-review-off.json'));
-    }
-    if (runChainOn) {
-      results.push(runStep('框架宿主全链路（默认审核开启）', 'framework-host-chain-test.mjs',
-        { CHAIN_REVIEW: 'on', FRAMEWORK_HOST_PORT: String(fw.hostPort) }, 'suite-chain-review-on.json'));
-    }
-    if (has('--ui')) {
-      results.push(runStep('框架消息页 UI（测试会话）', 'framework-ui-verify.mjs', {}, null));
-    }
+    const extra = {
+      FRAMEWORK_HOST_PORT: String(fw.hostPort),
+      ...(KERNEL_MODE === 'injected' ? { V040_INJECT_KERNEL: '1' } : {}),
+      ...(reviewArg === 'on' ? { CHAIN_REVIEW: 'on' } : {}),
+    };
+    results.push(runStep(`0.4 原生受管链路（${KERNEL_MODE === 'injected' ? '直链被测 dsh-roost' : '内置内核'}）`,
+      'framework-host-chain-v040.mjs', extra, 'framework-host-chain-v040.json', [NODE24, [TSX_CLI]]));
     if (has('--desktop')) {
-      results.push(runStep('桌面全链路（协议矩阵 + Electron UI）', 'agent-dsh-full-test.mjs', {}, null));
+      results.push(runStep('0.4 桌面 GUI 全链路（协议15 + UI 9）', 'agent-dsh-full-test.mjs', {
+        ROOST_DESKTOP: V040_SRC,
+        ...(fs.existsSync(PLAYWRIGHT) ? { PLAYWRIGHT } : {}),
+        FRAMEWORK_HOST_PORT: String(fw.hostPort),
+      }, null));
+    }
+    if (has('--ux')) {
+      results.push(runStep('体验 / 可访问性审计（axe + 状态矩阵 + 请求探测）', 'v040/ux-audit.mjs', {}, 'ux-audit.json'));
+      results.push(runStep('视觉与 ARIA 快照回归', 'v040/visual-snapshot.mjs', {}, 'visual-snapshot.json'));
+    }
+    if (has('--audit')) {
+      results.push(runStep('生命周期与性能预算（装卸循环 + 切换耗时 + 内存稳态）', 'v040/lifecycle-perf.mjs', {}, 'lifecycle-perf.json'));
+      results.push(runStep('安全 / 隐私 / 可诊断性审计', 'v040/security-audit.mjs', {}, 'security-audit.json'));
+    }
+    if (has('--matrix')) {
+      results.push(runStep('dsh 扩展矩阵（scope/路由/两两/卸载）', 'v040/ext-matrix.mjs', {}, 'ext-matrix.json'));
+      results.push(runStep('常驻不变量（ACL/deny/试运行/id/secret）', 'v040/invariants.mjs', {}, 'invariants.json'));
+      results.push(runStep('框架插件矩阵（32 项清单/契约/真实加载）', 'v040/plugin-matrix.mjs', {}, 'plugin-matrix.json'));
+      results.push(runStep('字段级故障注入（5 类×2 协议×2 传输 + 触发验证）', 'v040/fault-injection.mjs', {}, 'fault-injection.json'));
+      results.push(runStep('属性测试 + pass^3（360 组策略）', 'v040/property-test.mjs', {}, 'property-test.json'));
+      results.push(runStep('黄金集 golden-v1 回归门禁', 'v040/golden-suite.mjs', {}, 'golden-v1.json'));
     }
 
-    const ok = results.every((r) => r.ok);
+    const merged = { steps: results.flatMap(r => (r.report ? readReport(r.report)?.steps || [] : [])) };
+    const baselineDiff = diffAgainstBaseline(merged, readReport(BASELINE_FILE));
+    const ok = results.every((r) => r.ok)
+      && !baselineDiff.newFailures.length && !baselineDiff.removedSteps.length;
     const out = {
+      schema: SCHEMA,
+      mode: 'v040',
+      kernelMode: KERNEL_MODE,
       ok, finishedAt: new Date().toISOString(),
       kernel: { sourceDir: k.sourceDir, head: k.head, branch: k.branch, dirtyCount: k.dirtyCount },
+      baselineDiff,
       results,
     };
     const outFile = path.join(HARNESS, 'reports', 'suite-latest.json');
