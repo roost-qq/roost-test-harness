@@ -55,31 +55,43 @@ function invalidHook(state, action) {
   return expectStep(state, registry.register('invalid/hook', () => {}, { id, owner }).ok, false, 'unknown-event');
 }
 
+function staleOff(state, action) {
+  const { registry, history } = state;
+  const { id } = action;
+  const stale = history.get(id)?.at(-2) ?? -1;
+  return expectStep(state, registry.unregister(event, id, stale), 0, 'stale-disposer');
+}
+
+function dropHook(state, action) {
+  const { registry, model } = state;
+  const { id } = action;
+  return expectStep(state, registry.unregister(event, id), Number(model.delete(id)), 'remove-id');
+}
+
+function unloadAction(state, action) {
+  return unloadOwner(state, action.owner);
+}
+
+function clearHooks(state) {
+  state.registry.clear();
+  state.model.clear();
+}
+
+const OPERATIONS = {
+  add: trackHook,
+  replace: trackHook,
+  throw: trackHook,
+  oldOff: staleOff,
+  drop: dropHook,
+  unload: unloadAction,
+  invalid: invalidHook,
+  clear: clearHooks,
+};
+
 function operate(state, action) {
-  const { registry, history, model } = state;
-  const { op, id, owner } = action;
-  switch (op) {
-    case 'add':
-    case 'replace':
-    case 'throw':
-      return trackHook(state, action);
-    case 'oldOff': {
-      const stale = history.get(id)?.at(-2) ?? -1;
-      return expectStep(state, registry.unregister(event, id, stale), 0, 'stale-disposer');
-    }
-    case 'drop':
-      return expectStep(state, registry.unregister(event, id), Number(model.delete(id)), 'remove-id');
-    case 'unload':
-      return unloadOwner(state, owner);
-    case 'invalid':
-      return invalidHook(state, action);
-    case 'clear':
-      registry.clear();
-      model.clear();
-      return;
-    default:
-      throw new Error('Unknown operation: ' + op);
-  }
+  const handler = OPERATIONS[action.op];
+  if (!handler) throw new Error('Unknown operation: ' + action.op);
+  return handler(state, action);
 }
 
 function checkDispatch(state) {
