@@ -15,11 +15,16 @@ const STEPS = [
   ['属性测试 + pass^3', 'v040/property-test.mjs', 'property-test.json', {}],
   ['框架插件矩阵（清单/契约，跳过真实加载）', 'v040/plugin-matrix.mjs', 'plugin-matrix.json', { PLUGIN_MATRIX_SKIP_LIVE: '1' }],
   ['黄金集 golden-v1 核对（fast 层）', 'v040/golden-suite.mjs', 'golden-v1.json', { GOLDEN_LAYER: 'fast' }],
+  ['扩展钩子状态回放', 'v040/evolution/hooks.mjs', 'hook-state.json', {}],
+  ['扩展钩子接线变异', 'v040/evolution/hook-mutations.mjs', 'hook-mutations.json', {}],
 ];
 
 const report = makeReport('ci-fast', { layer: 'fast' });
+fs.mkdirSync(REPORTS, { recursive: true });
 for (const [name, script, outName, extra] of STEPS) {
   const outFile = path.join(REPORTS, outName);
+  // 本轮进程异常或未生成报告时，不能沿用上一次成功记录。
+  fs.rmSync(outFile, { force: true });
   const r = spawnSync(process.execPath, [path.join(HARNESS, 'mock-live', script)], {
     cwd: HARNESS,
     env: { ...process.env, ...extra, CHAIN_OUT: outFile },
@@ -30,7 +35,7 @@ for (const [name, script, outName, extra] of STEPS) {
   let findings = [];
   try {
     const j = JSON.parse(fs.readFileSync(outFile, 'utf8'));
-    ok = ok && Boolean(j.ok);
+    ok = ok && j.ok === true;
     findings = j.findings || [];
   } catch { ok = false; findings = ['report missing or invalid']; }
   report.steps.push(`${ok ? 'PASS' : 'FAIL'} ${name}`);
