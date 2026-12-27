@@ -49,6 +49,12 @@ function unloadOwner(state, owner) {
   expectStep(state, registry.unregisterOwner(owner), owned.length, 'owner-cleanup');
 }
 
+function invalidHook(state, action) {
+  const { registry } = state;
+  const { id, owner } = action;
+  return expectStep(state, registry.register('invalid/hook', () => {}, { id, owner }).ok, false, 'unknown-event');
+}
+
 function operate(state, action) {
   const { registry, history, model } = state;
   const { op, id, owner } = action;
@@ -66,7 +72,7 @@ function operate(state, action) {
     case 'unload':
       return unloadOwner(state, owner);
     case 'invalid':
-      return expectStep(state, registry.register('invalid/hook', () => {}, { id, owner }).ok, false, 'unknown-event');
+      return invalidHook(state, action);
     case 'clear':
       registry.clear();
       model.clear();
@@ -113,26 +119,45 @@ export function shrink(trace, fails) {
   return result;
 }
 
+function isValidSeed(seed) {
+  if (!Number.isInteger(seed)) return false;
+  if (seed < 0) return false;
+  return seed <= 0xffffffff;
+}
+
+function validateSeeds(seeds) {
+  if (!seeds.length) throw new Error('Expected one or more uint32 seeds');
+  if (!seeds.every(isValidSeed)) throw new Error('Expected one or more uint32 seeds');
+}
+
+function minimalFailure(factory, trace, error) {
+  const head = trace.slice(0, error.step);
+  return shrink(head, candidate => {
+    try { replay(factory, candidate); return false; }
+    catch (again) { return again.rule === error.rule; }
+  });
+}
+
+function recordSeed(report, factory, seed, count) {
+  const trace = generate(seed, count);
+  try {
+    report.metrics.transitions += replay(factory, trace);
+    check(report, 'seed-' + seed, true);
+  } catch (error) {
+    if (!error.rule) throw error;
+    report.cases[seed] = {
+      rule: error.rule,
+      failingStep: error.step,
+      minimal: minimalFailure(factory, trace, error),
+    };
+    check(report, 'seed-' + seed, false, error.rule);
+  }
+}
+
 export function measure(factory, seeds, count = 100) {
-  if (!seeds.length || seeds.some(s => !Number.isInteger(s) || s < 0 || s > 0xffffffff)) {
-    throw new Error('Expected one or more uint32 seeds');
-  }
+  validateSeeds(seeds);
   const report = makeReport('hook-state', { metrics: { seeds, count, transitions: 0 } });
-  for (const seed of seeds) {
-    const trace = generate(seed, count);
-    try {
-      report.metrics.transitions += replay(factory, trace);
-      check(report, 'seed-' + seed, true);
-    } catch (e) {
-      if (!e.rule) throw e;
-      const minimal = shrink(trace.slice(0, e.step), candidate => {
-        try { replay(factory, candidate); return false; }
-        catch (again) { return again.rule === e.rule; }
-      });
-      report.cases[seed] = { rule: e.rule, failingStep: e.step, minimal };
-      check(report, 'seed-' + seed, false, e.rule);
-    }
-  }
+  for (const seed of seeds) recordSeed(report, factory, seed, count);
   report.ok = !report.findings.length;
   return report;
 }
