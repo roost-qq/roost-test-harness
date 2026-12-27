@@ -9,19 +9,11 @@
  *   · 每条用例通过注入文本里的唯一 tag 与 seen.jsonl 精确关联。
  */
 
-/** 宿主入口层钉住的输出/基础工具（与 dsh-roost/src/permissions.js PINNED_KEEP 对齐） */
-export const PINNED_KEEP = [
-  'qq_send', 'qq_send_media', 'qq_send_image', 'qq_send_file', 'text',
-  'reply', 'send', 'memory_add', 'memory_search', 'mm_write',
-  'agent_done', 'ask_user_question', 'noop',
-];
+/** 宿主入口层钉住的输出/基础工具（与 dsh-roost/src/capabilities.js PINNED_KEEP 对齐） */
+export const PINNED_KEEP = ['qq_send', 'qq_close'];
 
 /** chatOnly 硬承诺允许的工具集合（与 capabilities.js CHAT_ONLY 对齐） */
-export const CHAT_ONLY = [
-  'qq_send', 'qq_send_media', 'qq_send_image', 'qq_send_file', 'text',
-  'reply', 'send', 'memory_search', 'memory_add', 'mm_write',
-  'agent_done', 'ask_user_question', 'noop', 'roost_tools',
-];
+export const CHAT_ONLY = ['memory_search', 'memory_note', 'qq_send', 'qq_close', 'qq_retract', 'sticker_pick'];
 
 /** 敏感串：不得出现在真正发给模型的 system / tools 描述里 */
 export const SECRET_MARKERS = [

@@ -11,7 +11,6 @@ import { REPORTS, DSH_ROOT, makeReport, flushReport, check, stage } from './comm
 import { EXT_CASES, EXT_TOOLS, caseTag, buildExtScenarioRules } from './ext-cases.mjs';
 import { createMatrixEnv } from './sandbox-env.mjs';
 import { startChainRuntime, readHostToken } from './chain-runtime.mjs';
-import { EXT_API_PORT } from './ext-provision.mjs';
 import { checkPrompt, checkTools, scanToolLoop, namesOf } from './matrix-assert.mjs';
 
 const TAG = `EXTM-${Date.now()}`;
@@ -100,7 +99,7 @@ async function startExtRuntime(cases, dryRun, withExt) {
   let env = null;
   const rt = await startChainRuntime({
     prefix: `v040-ext-${withExt ? 'on' : 'off'}-${dryRun ? 'dry-' : ''}`, log,
-    extIds: withExt ? ['demo-ext'] : [], apiPort: withExt ? EXT_API_PORT : 0,
+    extIds: withExt ? ['demo-ext'] : [],
     preStart: ({ data }) => {
       env = createMatrixEnv({ dataDir: data, cases, tag: TAG, owners: readHostToken().owners });
       env.apply({ dryRun });
@@ -116,7 +115,7 @@ async function runRound(cases, dryRun, withExt, resolvePolicy) {
     const started = await startExtRuntime(cases, dryRun, withExt);
     rt = started.rt; env = started.env;
     report.hosts = report.hosts || [];
-    report.hosts.push({ sandbox: rt.sandbox, withExt, dryRun });
+    report.hosts.push({ sandbox: rt.sandbox, withExt, dryRun, apiPort: rt.apiPort, kernelMode: rt.kernelMode });
     const runCtx = { pool: rt.manifest.names || [], resolvePolicy, dryRun, withExt };
     for (const c of cases) out.push(await runCase(c, rt, env, runCtx));
   } finally {
