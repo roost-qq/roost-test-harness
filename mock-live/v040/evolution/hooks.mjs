@@ -17,68 +17,87 @@ export function generate(seed, count = 100) {
   }));
 }
 
-// 每一步都和独立的顺序模型比对；保留旧注销句柄，覆盖同 ID 热重载与跨 owner 转移。
-export function replay(factory, trace) {
-  const registry = factory();
-  const model = new Map();
-  const history = new Map();
-  const invoked = [];
-  const tokens = new Set();
-  let step = 0;
-  function same(actual, expected, rule) {
-    try { assert.deepEqual(actual, expected); }
-    catch { throw Object.assign(new Error(rule), { rule, step, actual, expected }); }
-  }
-  for (const { op, owner, id } of trace) {
-    step++;
-    if (['add', 'replace', 'throw'].includes(op)) {
-      const key = id + '-' + step;
-      const token = registry.allocateToken();
-      same(tokens.has(token), false, 'unique-token');
-      tokens.add(token);
-      const added = registry.register(event, input => {
-        invoked.push([key, input.meta.clean]);
-        input.meta.clean = false;
-        if (op === 'throw') throw new Error('expected hook failure');
-        return { last: key };
-      }, { owner, id, token });
-      same(added, { ok: true, id, token }, 'preallocated-token');
-      const previous = history.get(id) ?? [];
-      previous.push(token);
-      history.set(id, previous);
-      model.delete(id);
-      model.set(id, { owner, key, op });
-    } else if (op === 'oldOff') {
+function expectStep(state, actual, expected, rule) {
+  try { assert.deepEqual(actual, expected); }
+  catch { throw Object.assign(new Error(rule), { rule, step: state.step, actual, expected }); }
+}
+
+function trackHook(state, { op, owner, id }) {
+  const { registry, tokens, history, model } = state;
+  const key = id + '-' + state.step;
+  const token = registry.allocateToken();
+  expectStep(state, tokens.has(token), false, 'unique-token');
+  tokens.add(token);
+  const added = registry.register(event, input => {
+    state.invoked.push([key, input.meta.clean]);
+    input.meta.clean = false;
+    if (op === 'throw') throw new Error('expected hook failure');
+    return { last: key };
+  }, { owner, id, token });
+  expectStep(state, added, { ok: true, id, token }, 'preallocated-token');
+  const previous = history.get(id) ?? [];
+  previous.push(token);
+  history.set(id, previous);
+  model.delete(id);
+  model.set(id, { owner, key, op });
+}
+
+function unloadOwner(state, owner) {
+  const { model, registry } = state;
+  const owned = [...model.keys()].filter(key => model.get(key).owner === owner);
+  for (const key of owned) model.delete(key);
+  expectStep(state, registry.unregisterOwner(owner), owned.length, 'owner-cleanup');
+}
+
+function operate(state, action) {
+  const { registry, history, model } = state;
+  const { op, id, owner } = action;
+  switch (op) {
+    case 'add':
+    case 'replace':
+    case 'throw':
+      return trackHook(state, action);
+    case 'oldOff': {
       const stale = history.get(id)?.at(-2) ?? -1;
-      same(registry.unregister(event, id, stale), 0, 'stale-disposer');
-    } else if (op === 'drop') {
-      same(registry.unregister(event, id), Number(model.delete(id)), 'remove-id');
-    } else if (op === 'unload') {
-      let removed = 0;
-      for (const [key, row] of model) if (row.owner === owner) {
-        model.delete(key);
-        removed++;
-      }
-      same(registry.unregisterOwner(owner), removed, 'owner-cleanup');
-    } else if (op === 'invalid') {
-      same(registry.register('invalid/hook', () => {}, { id, owner }).ok, false, 'unknown-event');
-    } else if (op === 'clear') {
+      return expectStep(state, registry.unregister(event, id, stale), 0, 'stale-disposer');
+    }
+    case 'drop':
+      return expectStep(state, registry.unregister(event, id), Number(model.delete(id)), 'remove-id');
+    case 'unload':
+      return unloadOwner(state, owner);
+    case 'invalid':
+      return expectStep(state, registry.register('invalid/hook', () => {}, { id, owner }).ok, false, 'unknown-event');
+    case 'clear':
       registry.clear();
       model.clear();
-    } else {
+      return;
+    default:
       throw new Error('Unknown operation: ' + op);
-    }
-    same(registry.list()[event] ?? [], [...model.keys()], 'live-ids');
-    const input = { reply: true, meta: { clean: true } };
-    invoked.length = 0;
-    const output = registry.runGroupDecide(input, {});
-    const rows = [...model.values()];
-    same(invoked, rows.map(row => [row.key, true]), 'dispatch-once-in-order');
-    same(input.meta.clean, true, 'input-isolation');
-    same(output.meta.clean, true, 'output-isolation');
-    same(output.last, rows.filter(row => row.op !== 'throw').at(-1)?.key, 'failure-isolation');
   }
-  return step;
+}
+
+function checkDispatch(state) {
+  const { registry, model, invoked } = state;
+  expectStep(state, registry.list()[event] ?? [], [...model.keys()], 'live-ids');
+  const input = { reply: true, meta: { clean: true } };
+  invoked.length = 0;
+  const output = registry.runGroupDecide(input, {});
+  const rows = [...model.values()];
+  expectStep(state, invoked, rows.map(row => [row.key, true]), 'dispatch-once-in-order');
+  expectStep(state, input.meta.clean, true, 'input-isolation');
+  expectStep(state, output.meta.clean, true, 'output-isolation');
+  expectStep(state, output.last, rows.filter(row => row.op !== 'throw').at(-1)?.key, 'failure-isolation');
+}
+
+// 每一步都和独立的顺序模型比对，保留旧注销句柄，覆盖同 ID 热重载与跨 owner 转移。
+export function replay(factory, trace) {
+  const state = { registry: factory(), model: new Map(), history: new Map(), invoked: [], tokens: new Set(), step: 0 };
+  for (const action of trace) {
+    state.step++;
+    operate(state, action);
+    checkDispatch(state);
+  }
+  return state.step;
 }
 
 // 保留原失败类别，避免缺少依赖、其他断言或异常冒充最小反例。
