@@ -1,5 +1,19 @@
 # D8 · 扩展钩子生命周期与接线变异
 
+## 返工复验 · 2026-12-27
+
+**CodeHealth 待验。** 本地未提供 CodeScene MCP。下文先列修订结论，后附首轮报告供对照。
+
+R1 和 R6 对应提交 `db8f50a8`、`3c05f878`。回放函数拆分为登记、按归属卸载、操作分派和真实分发比对。快层的原五项顺序不变，末尾直接执行两项新检查。运行前只清理各步骤自己预定生成的子报告，避免上一轮通过的报告覆盖失败。原 `mock-live/run-suite.mjs` 与 14 套件分派未变。所有 CLI 可单独调用。
+
+复验时指定三个检出根目录的环境变量 `DSH_ROOT`、`PLUGINS_ROOT`、`FRAMEWORK_ROOT`，框架与宿主保持同级，插件仓含 Git 索引。执行 `node --test test/hook-state.test.mjs test/hook-mutations.test.mjs` 通过 6/6。再执行 `node mock-live/v040/ci-fast.mjs`，冻结宿主通过 7/7，5 个种子 500 步和变异 5/5 均与上一版独立报告的 steps、metrics、cases 相同。
+
+独立反证在临时副本中移开变异入口，保留上次成功输出再运行快层。前六项通过，最后一项失败，汇总退出 1，旧成功文件未被复用。见 `evidence/rework/missing-cli.log`。不接真实模型或 Electron。
+
+---
+
+## 首轮记录
+
 **CodeHealth 待验。** 会话无 CodeHealth MCP，无法提供前后评分、review、safeguard 或 change set 结论。未上传代码。
 
 ## 1. 基本信息
