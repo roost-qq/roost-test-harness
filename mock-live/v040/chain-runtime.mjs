@@ -64,65 +64,42 @@ export const readManifest = () => JSON.parse(execFileSync(process.execPath, [pat
   env: { ...process.env, DSH_ROOST_DIR: path.join(HARNESS, 'fixture', 'kernel-root', 'node_modules', 'dsh-roost') },
 }));
 
-export async function startChainRuntime({ prefix = 'v040-matrix-', extraPatch = '', extraConfig = {},
-  preStart = null, log = () => {}, extIds = [], apiPort = 0 } = {}) {
-  const frameworkUrl = (process.env.FRAMEWORK_UI_URL || 'http://127.0.0.1:15299').replace(/\/+$/, '');
-  const frameworkPort = Number(process.env.FRAMEWORK_HOST_PORT || 6807);
-  const hostCfg = readHostToken();
-  let frameworkChild = null;
-  let host = null;
+const apiOf = (base) => async (p, body) => {
+  const r = await fetch(base + p, {
+    method: body ? 'POST' : 'GET',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(6000),
+  });
+  return await r.json().catch(() => null);
+};
 
-  const api = async (p, body) => {
-    const r = await fetch(frameworkUrl + p, {
-      method: body ? 'POST' : 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(6000),
-    });
-    return await r.json().catch(() => null);
-  };
+function assertMock(st) {
+  if (st && st.mock !== true) throw new Error('framework --mock unavailable');
+  return st;
+}
 
-  let st = null;
-  try { st = await api('/api/status'); } catch {}
-  if (!st) {
-    frameworkChild = spawn(process.execPath, ['src/main.js', '--mock', '--serve', '--no-open'], {
-      cwd: FRAMEWORK_ROOT, env: { ...process.env, ROOST_WEBUI_PORT: '15299' }, stdio: 'ignore', windowsHide: true,
-    });
-    for (let i = 0; i < 60 && !st; i++) {
-      await sleep(1000);
-      try { st = await api('/api/status'); } catch {}
-    }
+async function waitFrameworkMock(api) {
+  for (let i = 0; i < 60; i++) {
+    await sleep(1000);
+    const cur = await api('/api/status').catch(() => null);
+    if (cur && cur.mock === true) return true;
+    if (cur) throw new Error('framework --mock unavailable');
   }
-  if (!st || st.mock !== true) throw new Error('framework --mock unavailable');
+  return false;
+}
 
-  const sandbox = path.join(HARNESS, 'fixture', `${prefix}${Date.now()}`);
-  const profile = path.join(sandbox, 'profiles/desktop');
-  const data = path.join(sandbox, 'roost-data');
-  const program = path.join(sandbox, 'roost');
-  const installation = path.join(sandbox, 'installation');
-  const workspace = installationWorkspaces(installation);
-  for (const d of [profile, data, program, installation, path.join(sandbox, 'temp')]) fs.mkdirSync(d, { recursive: true });
-  createPluginProfile(profile, ['dsh-roost']);
-  applyRoostProfileDefaults(profile, workspace);
-  fs.appendFileSync(path.join(profile, 'cordis.patch.yml'), '\n' + mockPatch(apiPort) + '\n' + extraPatch, 'utf8');
-  const extInfo = await provisionExtensions({ data, profile, extIds, apiPort });
-  if (extIds.length) log(`provisioned extensions: ${extInfo.ids.join(',')} apiPort=${extInfo.apiPort}`);
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({
-    roostHost: { enabled: true, url: hostCfg.url, token: hostCfg.token, transport: 'sse', autoStart: false },
-    review: { enabled: false },
-    ...extraConfig,
-  }, null, 2), 'utf8');
-  if (preStart) await preStart({ sandbox, data, profile, program });
+async function ensureFrameworkMock(api) {
+  if (assertMock(await api('/api/status').catch(() => null))) return null;
+  const child = spawn(process.execPath, ['src/main.js', '--mock', '--serve', '--no-open'], {
+    cwd: FRAMEWORK_ROOT, env: { ...process.env, ROOST_WEBUI_PORT: '15299' }, stdio: 'ignore', windowsHide: true,
+  });
+  if (await waitFrameworkMock(api)) return child;
+  throw new Error('framework --mock unavailable');
+}
 
-  fs.cpSync(path.join(UNPCK, 'resources/roost-qq'), program, { recursive: true });
-  const marker = path.join(sandbox, 'panel-session.txt');
-  fs.writeFileSync(path.join(program, 'panel-fixture.json'), JSON.stringify({
-    globalCfg: { webui: { host: '127.0.0.1', port: 0, portTries: 1 } },
-    marker,
-    direct: { state: { port: frameworkPort, state: 'running' }, cfg: { enabled: true, tokenSet: true } },
-    displace: null,
-  }), 'utf8');
-  fs.writeFileSync(path.join(program, 'src/main.js'), `
+function panelMainJs(frameworkPort, hostToken) {
+  return `
 import { appendFileSync, readFileSync } from 'node:fs'
 import { startWebServer } from './web/server.js'
 process.once('disconnect', () => process.exit(0))
@@ -130,7 +107,7 @@ globalThis.fetch = async () => { throw new Error('Offline fixture panel') }
 const { globalCfg, direct, marker } = JSON.parse(readFileSync('panel-fixture.json', 'utf8'))
 const bot = {
   id: 'main', name: 'Isolated bot', state: 'online', online: true, takenOver: false,
-  cfg: { id: 'main', appId: '123456789', host: { enabled: true, port: ${frameworkPort}, token: '${hostCfg.token}' } },
+  cfg: { id: 'main', appId: '123456789', host: { enabled: true, port: ${frameworkPort}, token: '${hostToken}' } },
   async goOnline() { appendFileSync(marker + '.logins', '1'); this.state = 'online'; this.online = true; this.takenOver = false; return this.state },
   host: { snapshot: () => direct, capability: () => ({}) },
 }
@@ -152,31 +129,103 @@ panel.server.on('request', (request, response) => {
   }
   for (const fn of originals) fn(request, response)
 })
-`, 'utf8');
+`;
+}
 
+function writePanelFixture(sandbox, program, frameworkPort, hostToken) {
+  const marker = path.join(sandbox, 'panel-session.txt');
+  fs.writeFileSync(path.join(program, 'panel-fixture.json'), JSON.stringify({
+    globalCfg: { webui: { host: '127.0.0.1', port: 0, portTries: 1 } },
+    marker,
+    direct: { state: { port: frameworkPort, state: 'running' }, cfg: { enabled: true, tokenSet: true } },
+    displace: null,
+  }), 'utf8');
+  fs.writeFileSync(path.join(program, 'src/main.js'), panelMainJs(frameworkPort, hostToken), 'utf8');
+}
+
+async function buildSandbox(opts) {
+  const { prefix, extraPatch, extraConfig, preStart, extIds, apiPort, hostCfg, log } = opts;
+  const frameworkPort = Number(process.env.FRAMEWORK_HOST_PORT || 6807);
+  const sandbox = path.join(HARNESS, 'fixture', `${prefix}${Date.now()}`);
+  const profile = path.join(sandbox, 'profiles/desktop');
+  const data = path.join(sandbox, 'roost-data');
+  const program = path.join(sandbox, 'roost');
+  const installation = path.join(sandbox, 'installation');
+  const workspace = installationWorkspaces(installation);
+  for (const d of [profile, data, program, installation, path.join(sandbox, 'temp')]) fs.mkdirSync(d, { recursive: true });
+  createPluginProfile(profile, ['dsh-roost']);
+  applyRoostProfileDefaults(profile, workspace);
+  fs.appendFileSync(path.join(profile, 'cordis.patch.yml'), '\n' + mockPatch(apiPort) + '\n' + extraPatch, 'utf8');
+  const extInfo = await provisionExtensions({ data, profile, extIds, apiPort });
+  if (extIds.length) log(`provisioned extensions: ${extInfo.ids.join(',')} apiPort=${extInfo.apiPort}`);
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({
+    roostHost: { enabled: true, url: hostCfg.url, token: hostCfg.token, transport: 'sse', autoStart: false },
+    review: { enabled: false },
+    ...extraConfig,
+  }, null, 2), 'utf8');
+  if (preStart) await preStart({ sandbox, data, profile, program });
+  fs.cpSync(path.join(UNPCK, 'resources/roost-qq'), program, { recursive: true });
+  writePanelFixture(sandbox, program, frameworkPort, hostCfg.token);
+  return { sandbox, data, profile, program, installation, workspace };
+}
+
+function envOf(ctx) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
     /^(?:PROCESSOR_.+|NUMBER_OF_PROCESSORS|ProgramData|(?:Common)?Program(?:Files(?:\(x86\))?|W6432)|SystemRoot|windir|SystemDrive|ComSpec|PATHEXT|OS)$/i.test(k)));
-  Object.assign(env, {
+  return Object.assign(env, {
     PATH: [path.dirname(process.execPath), path.join(process.env.SystemRoot, 'System32'), process.env.SystemRoot].join(';'),
-    TEMP: path.join(sandbox, 'temp'), TMP: path.join(sandbox, 'temp'),
-    DSH_HOME: sandbox, HOME: sandbox, USERPROFILE: sandbox,
-    XDG_CACHE_HOME: sandbox, XDG_CONFIG_HOME: sandbox, XDG_STATE_HOME: sandbox,
-    APPDATA: path.join(sandbox, 'roaming'), LOCALAPPDATA: path.join(sandbox, 'local'),
-    NARB_NATIVE_CACHE_DIR: path.join(sandbox, 'cache'),
-    ROOST_HOME: program, DSH_ROOST_DATA: data,
-    ROOST_DESKTOP_WORKSPACE_ROOT: workspace, ROOST_DESKTOP_DATA_ROOT: path.join(sandbox, 'data'),
-    ROOST_DESKTOP_QQ_DIR: program, ROOST_DESKTOP_MANAGED: '1',
+    TEMP: path.join(ctx.sandbox, 'temp'), TMP: path.join(ctx.sandbox, 'temp'),
+    DSH_HOME: ctx.sandbox, HOME: ctx.sandbox, USERPROFILE: ctx.sandbox,
+    XDG_CACHE_HOME: ctx.sandbox, XDG_CONFIG_HOME: ctx.sandbox, XDG_STATE_HOME: ctx.sandbox,
+    APPDATA: path.join(ctx.sandbox, 'roaming'), LOCALAPPDATA: path.join(ctx.sandbox, 'local'),
+    NARB_NATIVE_CACHE_DIR: path.join(ctx.sandbox, 'cache'),
+    ROOST_HOME: ctx.program, DSH_ROOST_DATA: ctx.data,
+    ROOST_DESKTOP_WORKSPACE_ROOT: ctx.workspace, ROOST_DESKTOP_DATA_ROOT: path.join(ctx.sandbox, 'data'),
+    ROOST_DESKTOP_QQ_DIR: ctx.program, ROOST_DESKTOP_MANAGED: '1',
     DEEPSEEK_BASE_URL: 'http://127.0.0.1:18080/@roost-mock-live/mock/v1',
     DEEPSEEK_API_KEY: 'local-test-key', ROOST_MOCK_API_KEY: 'local-test-key',
-    DSH_DESKTOP_DIAGNOSTIC_FILE: path.join(sandbox, 'diagnostic.txt'),
+    DSH_DESKTOP_DIAGNOSTIC_FILE: path.join(ctx.sandbox, 'diagnostic.txt'),
   });
-  host = new DesktopHostProcess(EXE, RUNTIME_DIR, profile, {
-    environment: env,
-    primaryRuntime: path.join(RUNTIME, 'primary-runtime'),
-    packageManager: { pnpm: path.join(TOOLS, 'pnpm/bin/pnpm.mjs'), nodeBin: path.join(TOOLS, 'node-v24.22.3-win-x64') },
-  });
+}
+
+const hostProcessOf = (profile, environment) => new DesktopHostProcess(EXE, RUNTIME_DIR, profile, {
+  environment,
+  primaryRuntime: path.join(RUNTIME, 'primary-runtime'),
+  packageManager: { pnpm: path.join(TOOLS, 'pnpm/bin/pnpm.mjs'), nodeBin: path.join(TOOLS, 'node-v24.22.3-win-x64') },
+});
+
+const dshFetchOf = (ready) => {
+  const authHeaders = { cookie: ready.authenticationCookie, 'sec-fetch-site': 'same-origin' };
+  return (p, body) => fetch(new URL('/roost/api' + p, ready.url), {
+    method: body ? 'POST' : 'GET', headers: { ...authHeaders, 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(8000),
+  }).then(async r => await r.json().catch(() => ({ error: `HTTP ${r.status}` }))).catch(e => ({ error: e.message }));
+};
+
+const sendMessageOf = (api) => async ({ kind, chatId, text, userId = 'matrix-member', name = '矩阵测试用户' }) =>
+  api('/api/mock/message', { kind, groupId: kind === 'group' ? chatId : '', userId, userName: name, text });
+
+async function waitForConnections(api) {
+  const deadline = Date.now() + 50000;
+  while (Date.now() < deadline) {
+    const s = await api('/api/status');
+    const connections = Number(s?.host?.connections || 0);
+    if (connections > 0) return connections;
+    await sleep(500);
+  }
+  throw new Error('dsh-roost did not connect to framework host protocol');
+}
+
+export async function startChainRuntime({ prefix = 'v040-matrix-', extraPatch = '', extraConfig = {},
+  preStart = null, log = () => {}, extIds = [], apiPort = 0 } = {}) {
+  const frameworkUrl = (process.env.FRAMEWORK_UI_URL || 'http://127.0.0.1:15299').replace(/\/+$/, '');
+  const hostCfg = readHostToken();
+  const api = apiOf(frameworkUrl);
+  const frameworkChild = await ensureFrameworkMock(api);
+  const ctx = await buildSandbox({ prefix, extraPatch, extraConfig, preStart, extIds, apiPort, hostCfg, log });
+  const host = hostProcessOf(ctx.profile, envOf(ctx));
   const cleanup = async () => {
-    if (host) await host.stop().catch(() => {});
+    await host.stop().catch(() => {});
     if (frameworkChild) try { frameworkChild.kill(); } catch {}
   };
   let ready;
@@ -185,48 +234,15 @@ panel.server.on('request', (request, response) => {
       host.start(),
       new Promise((_, rej) => setTimeout(() => rej(new Error('host.start timeout 60s')), 60000)),
     ]);
-    const authHeaders = { cookie: ready.authenticationCookie, 'sec-fetch-site': 'same-origin' };
-    const dshFetch = (p, body) => fetch(new URL('/roost/api' + p, ready.url), {
-      method: body ? 'POST' : 'GET', headers: { ...authHeaders, 'content-type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(8000),
-    }).then(async r => await r.json().catch(() => ({ error: `HTTP ${r.status}` }))).catch(e => ({ error: e.message }));
-    const start = await dshFetch('/setup/start', {});
+    const start = await dshFetchOf(ready)('/setup/start', {});
     if (!start?.ok) throw new Error('setup/start failed: ' + JSON.stringify(start));
     log('setup/start ok');
-
-    let connections = 0;
-    const cDeadline = Date.now() + 50000;
-    while (Date.now() < cDeadline) {
-      const s = await api('/api/status');
-      connections = Number(s?.host?.connections || 0);
-      if (connections > 0) break;
-      await sleep(500);
-    }
-    if (!connections) throw new Error('dsh-roost did not connect to framework host protocol');
+    await waitForConnections(api);
   } catch (e) {
     await cleanup();
     throw e;
   }
-  const authHeaders = { cookie: ready.authenticationCookie, 'sec-fetch-site': 'same-origin' };
-  const dshFetch = (p, body) => fetch(new URL('/roost/api' + p, ready.url), {
-    method: body ? 'POST' : 'GET', headers: { ...authHeaders, 'content-type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(8000),
-  }).then(async r => await r.json().catch(() => ({ error: `HTTP ${r.status}` }))).catch(e => ({ error: e.message }));
-
-  const sendMessage = async ({ kind, chatId, text, userId = 'matrix-member', name = '矩阵测试用户' }) => {
-    return api('/api/mock/message', {
-      kind,
-      groupId: kind === 'group' ? chatId : '',
-      userId,
-      userName: name,
-      text,
-    });
-  };
-
-  const stop = async () => {
-    if (host) await host.stop().catch(() => {});
-    if (frameworkChild) try { frameworkChild.kill(); } catch {}
-  };
-
-  return { sandbox, data, profile, api, dshFetch, sendMessage, stop, hostCfg, manifest: readManifest() };
+  return { sandbox: ctx.sandbox, data: ctx.data, profile: ctx.profile, api,
+    dshFetch: dshFetchOf(ready), sendMessage: sendMessageOf(api), stop: cleanup,
+    hostCfg, manifest: readManifest() };
 }
