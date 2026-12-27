@@ -1,0 +1,31 @@
+name: harness nightly
+
+on:
+  schedule:
+    - cron: '17 18 * * *'   # 北京时间次日 02:17
+  workflow_dispatch:
+
+# 夜间/发版层：全量 + 体验视觉 + 字段故障 + pass^3 + 装卸循环。
+# 依赖同 full.yml（Windows 自托管 runner + 预构建 0.4 基座）。
+jobs:
+  nightly:
+    if: ${{ vars.HARNESS_SELF_HOSTED == '1' }}
+    runs-on: [self-hosted, windows]
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: roost-test-harness }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/dsh-roost, path: douluo/dsh-roost }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/qq-bot-roost, path: douluo/bot }
+      - uses: actions/checkout@v4
+        with: { repository: roost-qq/qq-bot-roost-plugins, path: douluo/qq-bot-roost-plugins }
+      - name: 全量回归
+        working-directory: roost-test-harness
+        run: node mock-live/run-suite.mjs --desktop --matrix --ux --audit
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-nightly-reports
+          path: roost-test-harness/reports/*.json

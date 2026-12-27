@@ -16,8 +16,10 @@ import { createRequire } from 'node:module';
 import * as agent from './agent-client.mjs';
 import {
   HARNESS, KERNEL_ROOT, DESKTOP_EXE, PLAYWRIGHT, NODE,
-  prepareFixtureHome, assertMockModel, ensureKernelDsh,
+  assertMockModel, ensureKernelDsh,
 } from './fixture.mjs';
+import { prepareV040GuiFixture } from './v040/gui-fixture.mjs';
+import { killElectronTree } from './v040/common.mjs';
 
 const require = createRequire(import.meta.url);
 const { _electron } = require(PLAYWRIGHT);
@@ -215,7 +217,9 @@ async function closeSession() {
   if (!activeDesktop) return;
   const d = activeDesktop;
   activeDesktop = null;
-  await Promise.race([d.close().catch(() => {}), sleep(6000)]);
+  await Promise.race([d.close().catch(() => {}), sleep(5000)]);
+  killElectronTree(d);
+  await sleep(2000); // 等单实例互斥与 Windows DSH_HOME 文件锁释放后再开独立 fixture
 }
 async function cleanup() {
   if (cleanupDone) return;
@@ -274,8 +278,10 @@ async function openSession(env) {
   if (await skip.isVisible().catch(() => false)) { await skip.click().catch(() => {}); report.steps.push('wizard_skipped'); }
 
   // 等待并进入「默认工作区」；元素可能出现多个或晚于 boot，避免 strict mode 冲突被静默吞掉
+  // 0.4 桌面默认停在 Roost 工作台页，需点「新会话」才切到带 composer 的 DSH 会话页
   const wsDeadline = Date.now() + 12000;
   let wsClicked = false;
+  let newChatClicked = false;
   while (Date.now() < wsDeadline) {
     const composerReady = await page.locator('[data-composer-input="true"]').isVisible().catch(() => false);
     if (composerReady) break;
@@ -285,10 +291,28 @@ async function openSession(env) {
       wsClicked = true;
       report.steps.push('workspace_clicked');
     }
+    if (!newChatClicked && await page.locator('[data-composer-input="true"]').count().catch(() => 0) === 0) {
+      const newChat = page.getByText('新会话', { exact: true }).first();
+      if (await newChat.isVisible().catch(() => false)) {
+        await newChat.click().catch(() => {});
+        newChatClicked = true;
+        report.steps.push('new_session_clicked');
+      }
+    }
     await sleep(400);
   }
   const composer = page.locator('[data-composer-input="true"]');
   if (!await composer.isVisible({ timeout: 8000 }).catch(() => false)) throw new Error('composer missing');
+  // 等受管面板被宿主发现（/api/host 命中写 ok），避免宿主未在线时首条消息被吞
+  const marker = env.V040_PANEL_MARKER;
+  if (marker) {
+    const pDeadline = Date.now() + 30000;
+    while (Date.now() < pDeadline) {
+      if (fs.existsSync(marker) && fs.readFileSync(marker, 'utf8').includes('ok')) break;
+      await sleep(300);
+    }
+    report.steps.push('managed_panel_ready');
+  }
   return { page, composer };
 }
 
@@ -401,7 +425,7 @@ async function runUiChain(env, manifest) {
     await closeSession();
     await sleep(1500);
     // 独立 fixture 目录：避免 Windows 上同 DSH_HOME 缓存目录残留文件锁导致二次启动失败
-    const t5Fixture = prepareFixtureHome(`${fixtureHome}-t5`);
+    const t5Fixture = prepareV040GuiFixture(`${fixtureHome}-t5`);
     ({ page, composer } = await openSession(t5Fixture.env));
     report.steps.push('fresh_session_for_T5');
     stage('fresh session for T5');
@@ -412,7 +436,7 @@ async function runUiChain(env, manifest) {
         && x.requestKind === 'main' && Number(x.status) === 429);
       rec.retryCount = retries.length;
       return retries.length >= 1;
-    }, { waitMs: 25000, afterMs: 1500 });
+    }, { waitMs: 35000, afterMs: 1500 });
 
     const expand = page.getByText(/已完成，用时|已思考|思考过程/).first();
     if (await expand.isVisible().catch(() => false)) {
@@ -471,7 +495,8 @@ async function main() {
   await runProtocolMatrix();
   report.steps.push('protocol_matrix_done');
   stage(`protocol matrix: ${report.protocolCases.filter(c => c.ok).length}/${report.protocolCases.length}`);
-  const { env, patchFile, baseURL } = prepareFixtureHome(fixtureHome);
+  const prep = prepareV040GuiFixture(fixtureHome);
+  const { env, patchFile, baseURL } = prep;
   report.fixture = { home: fixtureHome, patchFile, providerBaseURL: baseURL };
   await runUiChain(env, manifest);
   const spy = await agent.getLlmspy({ project: 'roost-mock-live', limit: 100, full: 1 });

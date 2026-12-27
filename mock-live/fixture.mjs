@@ -8,12 +8,18 @@ import * as agent from './agent-client.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const HARNESS = path.resolve(__dirname, '..');
-export const ROOST_DESKTOP = path.join(HARNESS, '..', 'Roost-Desktop');
+// ROOST_DESKTOP 可指向独立导出的干净桌面源码/构建目录，默认沿用工作区 Roost-Desktop。
+// 单独覆盖 DESKTOP_EXE / PLAYWRIGHT 亦可，方便切换基座而不动本地脏树。
+export const ROOST_DESKTOP = path.resolve(process.env.ROOST_DESKTOP || path.join(HARNESS, '..', 'Roost-Desktop'));
 export const KERNEL_ROOT = path.join(HARNESS, 'fixture', 'kernel-root');
-export const DESKTOP_EXE = path.join(ROOST_DESKTOP,
-  'upstream/deepseek-harness/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked/Roost Desktop.exe');
-export const PLAYWRIGHT = path.join(ROOST_DESKTOP,
-  'packaging/node_modules/.pnpm/playwright@1.61.1/node_modules/playwright');
+export const DESKTOP_EXE = process.env.DESKTOP_EXE
+  ? path.resolve(process.env.DESKTOP_EXE)
+  : path.join(ROOST_DESKTOP,
+    'upstream/deepseek-harness/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked/Roost Desktop.exe');
+export const PLAYWRIGHT = process.env.PLAYWRIGHT
+  ? path.resolve(process.env.PLAYWRIGHT)
+  : path.join(ROOST_DESKTOP,
+    'packaging/node_modules/.pnpm/playwright@1.61.1/node_modules/playwright');
 export const NODE = 'C:/Program Files/nodejs/node.exe';
 export const DEFAULT_DSH_SOURCE = path.join(HARNESS, '..', 'douluo', 'dsh-roost');
 

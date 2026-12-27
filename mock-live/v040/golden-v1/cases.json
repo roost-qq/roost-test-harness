@@ -1,0 +1,113 @@
+{
+  "version": "golden-v1",
+  "created": "2026-12-27",
+  "note": "每个生产失败固化一条回归；sourceSuite 指向负责实时验证的套件，assertion 为其报告 steps 中的步骤名",
+  "cases": [
+    {
+      "id": "G-002",
+      "title": "tools.schemas() 缺失致默认审核拦下全部回复（P0）",
+      "fixedIn": "dsh-roost 批28 / 65dd6a7",
+      "sourceSuite": "framework-host-chain-v040",
+      "assertion": "group_text_response",
+      "override": { "CHAIN_REVIEW": "on" }
+    },
+    {
+      "id": "G-003",
+      "title": "主轮工具收权 fail-open 放行超量工具（P1）",
+      "fixedIn": "dsh-roost 批28 / 65dd6a7",
+      "sourceSuite": "invariants",
+      "assertion": "deny_after_expand_allow"
+    },
+    {
+      "id": "G-004",
+      "title": "persona_view_reference_images / bg_list 的 limit.minimum 注册失败（P2）",
+      "fixedIn": "dsh-roost 批28 / 65dd6a7",
+      "sourceSuite": "framework-host-chain-v040",
+      "assertion": "group_text_46_host_tools"
+    },
+    {
+      "id": "G-005",
+      "title": "deny 未过滤 expandAllow() 展开后的工具名",
+      "fixedIn": "dsh-roost 方案 C′",
+      "sourceSuite": "invariants",
+      "assertion": "deny_after_expand_allow"
+    },
+    {
+      "id": "G-006",
+      "title": "范围开关放宽 ACL / chatOnly 硬承诺被绕过",
+      "fixedIn": "dsh-roost capabilities.js",
+      "sourceSuite": "invariants",
+      "assertion": "chat_only_hard_promise"
+    },
+    {
+      "id": "G-007",
+      "title": "persona tools:[] 被当作未声明而全放开",
+      "fixedIn": "dsh-roost capabilities.js",
+      "sourceSuite": "invariants",
+      "assertion": "persona_empty_denies_all"
+    },
+    {
+      "id": "G-008",
+      "title": "试运行总闸未覆盖 media.send / 四条出站路径",
+      "fixedIn": "dsh-roost outbound-actions.js",
+      "sourceSuite": "invariants",
+      "assertion": "dry_run_master_gate"
+    },
+    {
+      "id": "G-009",
+      "title": "String.slice 截断 chatId 导致串会话",
+      "fixedIn": "dsh-roost host.js",
+      "sourceSuite": "invariants",
+      "assertion": "long_chat_id_no_truncation"
+    },
+    {
+      "id": "G-010",
+      "title": "secret 写 default 明文下发",
+      "fixedIn": "dsh-roost ext-registry.js",
+      "sourceSuite": "ext-matrix",
+      "assertion": "registry_problems_zero"
+    },
+    {
+      "id": "G-011",
+      "title": "__context 写成 async 拼出 [object Promise]",
+      "fixedIn": "qq-bot-roost-plugins",
+      "sourceSuite": "plugin-matrix",
+      "assertion": "contract_ai-native"
+    },
+    {
+      "id": "G-012",
+      "title": "OpenAI 标题生成 role:\"developer\" 抢走 waitFor(mainOnly)",
+      "fixedIn": "roost-test-harness server.mjs",
+      "sourceSuite": "framework-host-chain-v040",
+      "assertion": "group_text_response"
+    },
+    {
+      "id": "G-013",
+      "title": "路由声明未接线恒回 501",
+      "fixedIn": "dsh-roost V1_IMPLEMENTED_HOOKS",
+      "sourceSuite": "ext-matrix",
+      "assertion": "v1_route_contract"
+    },
+    {
+      "id": "G-014",
+      "title": "扩展卸载后残留注册 / 重装重复注册",
+      "fixedIn": "dsh-roost ext-registry.js",
+      "sourceSuite": "ext-matrix",
+      "assertion": "registry_unload_isolation"
+    },
+    {
+      "id": "G-015",
+      "title": "0.4 受管面板链路宿主不连框架 6807",
+      "fixedIn": "roost-test-harness 5 配方",
+      "sourceSuite": "framework-host-chain-v040",
+      "assertion": "host_connected"
+    },
+    {
+      "id": "G-016",
+      "title": "0.4 GUI 启动默认停工作台页 / 受管面板目录不可覆盖",
+      "fixedIn": "roost-test-harness + 0.4 main.ts",
+      "sourceSuite": "dsh-full-chain",
+      "assertion": "ui_pass_9_of_9"
+    }
+  ]
+}

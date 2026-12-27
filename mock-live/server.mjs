@@ -56,6 +56,10 @@ const DEFAULT_CONFIG = {
   errorMessage: '模拟的上游限流错误（可在控制台调整状态码）',
   dropStream: false,
   structuredJson: false,
+  // 字段级故障注入（P2-I08）：'' | schema_drift | content_truncate | content_garble | finish_length | intermittent
+  faultMode: '',
+  faultProbability: 1,
+  faultTruncateTo: 3,
 };
 
 const BUILTIN_PRESETS = [
@@ -553,6 +557,54 @@ function resolveResponse(cfg, protocol, body) {
   return { kind: 'text', text };
 }
 
+/**
+ * 字段级故障注入（P2-I08）：schema 漂移 / 内容截断 / 乱码 / finish_reason=length / 间歇概率。
+ * 返回 decision.fault = { requested, mode, triggered }，供「触发验证」使用：
+ * 未真正生效的故障（如文本轮要求 schema_drift）标 triggered=false，不计入分母。
+ */
+function applyFaults(cfg, decision) {
+  const requested = String(cfg.faultMode || '');
+  const prob = cfg.faultProbability === undefined ? 1
+    : Math.max(0, Math.min(1, Number(cfg.faultProbability) || 0));
+  const modes = ['schema_drift', 'content_truncate', 'content_garble', 'finish_length'];
+  let mode = '';
+  let triggered = false;
+  if (requested === 'intermittent') {
+    triggered = Math.random() < prob;
+    mode = triggered ? modes[Math.floor(Math.random() * modes.length)] : '';
+  } else if (requested && modes.includes(requested)) {
+    triggered = Math.random() < prob;
+    mode = triggered ? requested : '';
+  }
+  const out = { ...decision, fault: { requested, mode, triggered } };
+  if (!triggered) return out;
+  if (mode === 'schema_drift' && decision.kind !== 'tool') {
+    out.fault = { requested, mode: '', triggered: false, reason: 'no tool call in this response' };
+    return out;
+  }
+  let finalText = decision.kind === 'text' ? String(decision.text || '') : '';
+  let tools = decision.kind === 'tool' ? stepTools(decision.step) : [];
+  if (mode === 'schema_drift') {
+    // tool_calls.function.arguments / tool_use.input 漂移为非法 JSON 片段
+    tools = tools.map(t => ({ ...t, arguments: '{"broken":' }));
+  } else if (mode === 'content_truncate') {
+    const n = Math.max(1, Number(cfg.faultTruncateTo) || 3);
+    finalText = finalText.slice(0, n);
+    out.finishLength = true;
+  } else if (mode === 'content_garble') {
+    finalText = Array.from(finalText).map((c, i) => i % 5 === 2 ? '\uFFFD' : c).join('') + '\u0000';
+  } else if (mode === 'finish_length') {
+    out.finishLength = true;
+  }
+  out.finalText = finalText;
+  out.tools = tools;
+  return out;
+}
+
+function withFault(decision) {
+  return decision.fault ? { ...decision, fault: decision.fault } : decision;
+}
+
 function splitText(text, chunkSize = 6) {
   const chars = Array.from(String(text || ''));
   if (!chars.length) return [];
@@ -605,7 +657,7 @@ async function handleAnthropic(req, res, body, cfg, rawText) {
       message: `${missing.join(', ')}: Field required` } });
     return;
   }
-  const decision = resolveResponse(cfg, protocol, body);
+  const decision = applyFaults(cfg, resolveResponse(cfg, protocol, body));
   const inputTokens = estimateTokens(JSON.stringify(body.system || '') + JSON.stringify(body.tools || '')
     + JSON.stringify(body.messages || []));
   const base = {
@@ -618,11 +670,11 @@ async function handleAnthropic(req, res, body, cfg, rawText) {
   const hasThinking = thinkingText.length > 0;
   const thinkingMs = Math.max(0, Number(cfg.thinkingMs) || 0) + jitter(cfg);
 
-  let finalText = decision.kind === 'text' ? String(decision.text || '') : '';
+  let finalText = decision.finalText ?? (decision.kind === 'text' ? String(decision.text || '') : '');
   if (decision.kind === 'text' && cfg.structuredJson && finalText.trim()) {
     try { JSON.parse(finalText); } catch { finalText = JSON.stringify({ ok: true, reply: finalText }, null, 2); }
   }
-  const tools = decision.kind === 'tool' ? stepTools(decision.step) : [];
+  const tools = decision.tools ?? (decision.kind === 'tool' ? stepTools(decision.step) : []);
   const outputTokens = estimateTokens(thinkingText + finalText + JSON.stringify(tools));
 
   if (decision.kind === 'error') {
@@ -649,10 +701,11 @@ async function handleAnthropic(req, res, body, cfg, rawText) {
     } else {
       content.push({ type: 'text', text: finalText });
     }
-    const full = { ...base, content, stop_reason: decision.kind === 'tool' ? 'tool_use' : 'end_turn',
+    const full = { ...base, content,
+      stop_reason: decision.finishLength ? 'max_tokens' : (decision.kind === 'tool' ? 'tool_use' : 'end_turn'),
       usage: { input_tokens: inputTokens, output_tokens: outputTokens } };
     recordSeen({ id: full.id, ts: new Date().toISOString(), protocol, path: '/v1/messages',
-      model, status: 200, headers: hdrs, body, response: full, rawRequestBytes: rawText.length });
+      model, status: 200, headers: hdrs, body, response: full, decision: withFault(decision), rawRequestBytes: rawText.length });
     writeJson(res, 200, full);
     return;
   }
@@ -695,7 +748,7 @@ async function handleAnthropic(req, res, body, cfg, rawText) {
       res.write(sse('content_block_start', { type: 'content_block_start', index: i,
         content_block: { type: 'tool_use', id: `toolu_${uid()}`, name: t.tool, input: {},
           caller: { type: 'direct' } } }));
-      for (const ch of splitText(argsJson, 60)) {
+      for (const ch of splitText(decision.fault?.mode === 'schema_drift' ? String(t.arguments) : argsJson, 60)) {
         res.write(sse('content_block_delta', { type: 'content_block_delta', index: i,
           delta: { type: 'input_json_delta', partial_json: ch } }));
         await sleep(Number(cfg.chunkDelayMs) || 0);
@@ -703,11 +756,11 @@ async function handleAnthropic(req, res, body, cfg, rawText) {
       res.write(sse('content_block_stop', { type: 'content_block_stop', index: i }));
     }
     res.write(sse('message_delta', { type: 'message_delta',
-      delta: { stop_reason: 'tool_use', stop_sequence: null },
+      delta: { stop_reason: decision.finishLength ? 'max_tokens' : 'tool_use', stop_sequence: null },
       usage: { output_tokens: outputTokens } }));
     res.write(sse('message_stop', { type: 'message_stop' }));
     recordSeen({ id: base.id, ts: new Date().toISOString(), protocol, path: '/v1/messages',
-      model, status: 200, headers: hdrs, body, decision: { kind: 'tool', tools: tools.map(t => t.tool) },
+      model, status: 200, headers: hdrs, body, decision: withFault({ kind: 'tool', tools: tools.map(t => t.tool), fault: decision.fault }),
       rawRequestBytes: rawText.length });
     res.end();
     return;
@@ -728,12 +781,12 @@ async function handleAnthropic(req, res, body, cfg, rawText) {
   }
   res.write(sse('content_block_stop', { type: 'content_block_stop', index: textIndex }));
   res.write(sse('message_delta', { type: 'message_delta',
-    delta: { stop_reason: 'end_turn', stop_sequence: null },
+    delta: { stop_reason: decision.finishLength ? 'max_tokens' : 'end_turn', stop_sequence: null },
     usage: { output_tokens: outputTokens } }));
   res.write(sse('message_stop', { type: 'message_stop' }));
   recordSeen({ id: base.id, ts: new Date().toISOString(), protocol, path: '/v1/messages',
     model, status: 200, headers: hdrs, body, responseText: finalText,
-    decision: { kind: 'text', length: finalText.length }, rawRequestBytes: rawText.length });
+    decision: withFault({ kind: 'text', length: finalText.length, fault: decision.fault }), rawRequestBytes: rawText.length });
   res.end();
 }
 
@@ -742,10 +795,10 @@ async function handleOpenAI(req, res, body, cfg, rawText, pathname) {
   // 本地模拟统一回显测试模型名，不冒充任何官方模型
   const model = 'roost-test-model';
   const hdrs = safeHeaders(req.headers);
-  const decision = resolveResponse(cfg, protocol, body);
+  const decision = applyFaults(cfg, resolveResponse(cfg, protocol, body));
   if (decision.kind === 'error') {
     recordSeen({ id: uid(), ts: new Date().toISOString(), protocol, path: pathname,
-      model, status: decision.status, headers: hdrs, body });
+      model, status: decision.status, headers: hdrs, body, decision: withFault(decision) });
     const headers = { 'Content-Type': 'application/json; charset=utf-8' };
     if (decision.status === 429 || decision.status === 529) headers['retry-after'] = '2';
     res.writeHead(decision.status, headers);
@@ -754,11 +807,11 @@ async function handleOpenAI(req, res, body, cfg, rawText, pathname) {
   }
   const thinkingText = String(cfg.thinkingText || '');
   const thinkingMs = Math.max(0, Number(cfg.thinkingMs) || 0) + jitter(cfg);
-  let finalText = decision.kind === 'text' ? String(decision.text || '') : '';
+  let finalText = decision.finalText ?? (decision.kind === 'text' ? String(decision.text || '') : '');
   if (decision.kind === 'text' && cfg.structuredJson && finalText.trim()) {
     try { JSON.parse(finalText); } catch { finalText = JSON.stringify({ ok: true, reply: finalText }, null, 2); }
   }
-  const tools = decision.kind === 'tool' ? stepTools(decision.step) : [];
+  const tools = decision.tools ?? (decision.kind === 'tool' ? stepTools(decision.step) : []);
   const promptTokens = estimateTokens(JSON.stringify(body.messages || []) + JSON.stringify(body.tools || ''));
   const completionTokens = estimateTokens(thinkingText + finalText + JSON.stringify(tools));
   const message = {
@@ -768,7 +821,7 @@ async function handleOpenAI(req, res, body, cfg, rawText, pathname) {
     tool_calls: tools.length ? tools.map(t => ({ id: `call_${uid()}`, type: 'function',
       function: { name: t.tool, arguments: JSON.stringify(t.arguments ?? {}) } })) : null,
   };
-  const finish_reason = tools.length ? 'tool_calls' : 'stop';
+  const finish_reason = decision.finishLength ? 'length' : (tools.length ? 'tool_calls' : 'stop');
   const wantStream = body.stream === true;
   if (!wantStream) {
     await sleep(thinkingMs);
@@ -777,7 +830,7 @@ async function handleOpenAI(req, res, body, cfg, rawText, pathname) {
       usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens,
         total_tokens: promptTokens + completionTokens } };
     recordSeen({ id: full.id, ts: new Date().toISOString(), protocol, path: pathname,
-      model, status: 200, headers: hdrs, body, response: full, rawRequestBytes: rawText.length });
+      model, status: 200, headers: hdrs, body, response: full, decision: withFault(decision), rawRequestBytes: rawText.length });
     writeJson(res, 200, full);
     return;
   }
@@ -806,14 +859,15 @@ async function handleOpenAI(req, res, body, cfg, rawText, pathname) {
   }
   tools.forEach((t, i) => {
     res.write(chunk({ role: 'assistant', tool_calls: [{ index: i, id: `call_${uid()}`,
-      type: 'function', function: { name: t.tool, arguments: JSON.stringify(t.arguments ?? {}) } }] }));
+      type: 'function', function: { name: t.tool, arguments: decision.fault?.mode === 'schema_drift'
+        ? String(t.arguments) : JSON.stringify(t.arguments ?? {}) } }] }));
   });
   res.write(chunk({}, finish_reason));
   res.write('data: [DONE]\n\n');
   recordSeen({ id, ts: new Date().toISOString(), protocol, path: pathname, model,
     status: 200, headers: hdrs, body, responseText: finalText,
-    decision: tools.length ? { kind: 'tool', tools: tools.map(t => t.tool) }
-      : { kind: 'text', length: finalText.length },
+    decision: withFault(tools.length ? { kind: 'tool', tools: tools.map(t => t.tool), fault: decision.fault }
+      : { kind: 'text', length: finalText.length, fault: decision.fault }),
     rawRequestBytes: rawText.length });
   res.end();
 }
@@ -1075,11 +1129,14 @@ async function handleConsole(req, res) {
     return;
   }
   if (pathname === '/api/launch-desktop' && method === 'POST') {
-    const exe = path.join(process.env.LOCALAPPDATA || 'C:/Users/q9079/AppData/Local', '..', '..', '..',
-      'WorkBuddy AI', 'workbody.work', 'Roost-Desktop',
+    const desktopRoot = process.env.ROOST_DESKTOP
+      || 'C:/Users/q9079/WorkBuddy AI/workbody.work/Roost-Desktop';
+    const exe = path.join(desktopRoot,
       'upstream/deepseek-harness/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked/Roost Desktop.exe');
-    const target = fs.existsSync(exe) ? exe
-      : 'C:/Users/q9079/WorkBuddy AI/workbody.work/Roost-Desktop/upstream/deepseek-harness/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked/Roost Desktop.exe';
+    const target = process.env.DESKTOP_EXE
+      ? path.resolve(process.env.DESKTOP_EXE)
+      : fs.existsSync(exe) ? exe
+        : 'C:/Users/q9079/WorkBuddy AI/workbody.work/Roost-Desktop/upstream/deepseek-harness/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked/Roost Desktop.exe';
     // 精简环境：避免宿主 NODE_OPTIONS / 代理变量干扰 Electron 启动
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
       /^(?:PROCESSOR_.+|NUMBER_OF_PROCESSORS|ProgramData|(?:Common)?Program(?:Files(?:\(x86\))?|W6432)|SystemRoot|windir|SystemDrive|ComSpec|PATHEXT|OS)$/i.test(k)));
