@@ -6,15 +6,55 @@
  * 但把沙箱路径、patch 与 config 扩展参数化；不改动既有链路脚本，避免回归。
  */
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { DesktopHostProcess } from 'file:///D:/WorkBuddy/rd-main-test/v040/src/upstream/deepseek-harness/apps/desktop/src/host-process.ts';
 import { createPluginProfile, applyRoostProfileDefaults, installationWorkspaces } from 'file:///D:/WorkBuddy/rd-main-test/v040/src/upstream/deepseek-harness/apps/desktop/src/project-manager.ts';
 import { HARNESS, EXE, UNPCK, TOOLS, NODE24, FRAMEWORK_ROOT, sleep } from './common.mjs';
-import { provisionExtensions } from './ext-provision.mjs';
+import { provisionExtensions, allocateExtApiPort } from './ext-provision.mjs';
 
 const RUNTIME_DIR = path.join(UNPCK, 'resources/app.asar/dsh');
 const RUNTIME = path.join(UNPCK, 'resources/runtime');
+const KERNEL_SRC = path.join(HARNESS, 'fixture', 'kernel-root', 'node_modules', 'dsh-roost');
+const KERNEL_COPY_EXCLUDE = new Set(['.git', 'node_modules', 'test', 'docs', 'ts-src', 'client-src']);
+
+/** 把被测 dsh-roost 副本注入 profile（与 framework-host-chain-v040 的 INJECT_KERNEL 同口径） */
+export function injectKernelProfile(profile, log = () => {}) {
+  const pkgFile = path.join(KERNEL_SRC, 'package.json');
+  if (!fs.existsSync(pkgFile)) {
+    throw new Error(`kernel-root dsh-roost missing (${pkgFile}); run ensureKernelDsh first`);
+  }
+  const nm = path.join(profile, 'node_modules');
+  fs.mkdirSync(nm, { recursive: true });
+  for (const name of ['dsh-roost', 'roost-kernel-under-test']) {
+    fs.cpSync(KERNEL_SRC, path.join(nm, name), {
+      recursive: true,
+      filter: (src) => !KERNEL_COPY_EXCLUDE.has(path.basename(src)),
+    });
+  }
+  const version = JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version || '1.5.0';
+  const pkgPath = path.join(profile, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  pkg.dependencies = { ...pkg.dependencies, 'dsh-roost': version, 'roost-kernel-under-test': version };
+  pkg.dsh = pkg.dsh || {};
+  pkg.dsh.profile = pkg.dsh.profile || {};
+  pkg.dsh.profile.bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'roost-kernel-under-test'];
+  fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+  log('kernel injected from ' + KERNEL_SRC);
+}
+
+/** 给隔离面板分配一个本机空闲端口（非受管内核按 webui.port 探活，不能再用 0 随机端口） */
+function allocateLocalPort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen({ host: '127.0.0.1', port: 0, exclusive: true }, () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
 
 const mockPatch = (apiPort) => `
 - id: llm-deepseek
@@ -132,15 +172,45 @@ panel.server.on('request', (request, response) => {
 `;
 }
 
-function writePanelFixture(sandbox, program, frameworkPort, hostToken) {
+function writePanelFixture(sandbox, program, { frameworkPort, hostToken, panelPort = 0 }) {
   const marker = path.join(sandbox, 'panel-session.txt');
   fs.writeFileSync(path.join(program, 'panel-fixture.json'), JSON.stringify({
-    globalCfg: { webui: { host: '127.0.0.1', port: 0, portTries: 1 } },
+    globalCfg: { webui: { host: '127.0.0.1', port: panelPort, portTries: 1 } },
     marker,
     direct: { state: { port: frameworkPort, state: 'running' }, cfg: { enabled: true, tokenSet: true } },
     displace: null,
   }), 'utf8');
   fs.writeFileSync(path.join(program, 'src/main.js'), panelMainJs(frameworkPort, hostToken), 'utf8');
+}
+
+async function resolveSandboxPorts(injectKernel, extIds, apiPort) {
+  const panelPort = injectKernel ? await allocateLocalPort() : 0;
+  const extPort = extIds.length ? await allocateExtApiPort(apiPort) : (apiPort || 0);
+  return { panelPort, extPort };
+}
+
+function setupProfile({ profile, workspace, injectKernel, log, extPort, extraPatch }) {
+  createPluginProfile(profile, injectKernel ? [] : ['dsh-roost']);
+  applyRoostProfileDefaults(profile, workspace);
+  if (injectKernel) injectKernelProfile(profile, log);
+  fs.appendFileSync(path.join(profile, 'cordis.patch.yml'), '\n' + mockPatch(extPort) + '\n' + extraPatch, 'utf8');
+}
+
+function writeSandboxConfig({ data, hostCfg, injectKernel, program, extraConfig }) {
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({
+    roostHost: { enabled: true, url: hostCfg.url, token: hostCfg.token, transport: 'sse', autoStart: false },
+    review: { enabled: false },
+    ...(injectKernel ? { setup: { roostDir: program } } : {}),
+    ...extraConfig,
+  }, null, 2), 'utf8');
+}
+
+function writePanelProgram(program, panelPort) {
+  if (!panelPort) return;
+  fs.mkdirSync(path.join(program, 'config'), { recursive: true });
+  fs.writeFileSync(path.join(program, 'config', 'bot.json'), JSON.stringify({
+    webui: { host: '127.0.0.1', port: panelPort, openBrowser: false },
+  }, null, 2), 'utf8');
 }
 
 async function buildSandbox(opts) {
@@ -153,20 +223,18 @@ async function buildSandbox(opts) {
   const installation = path.join(sandbox, 'installation');
   const workspace = installationWorkspaces(installation);
   for (const d of [profile, data, program, installation, path.join(sandbox, 'temp')]) fs.mkdirSync(d, { recursive: true });
-  createPluginProfile(profile, ['dsh-roost']);
-  applyRoostProfileDefaults(profile, workspace);
-  fs.appendFileSync(path.join(profile, 'cordis.patch.yml'), '\n' + mockPatch(apiPort) + '\n' + extraPatch, 'utf8');
-  const extInfo = await provisionExtensions({ data, profile, extIds, apiPort });
+  const injectKernel = process.env.V040_INJECT_KERNEL !== '0';
+  const { panelPort, extPort } = await resolveSandboxPorts(injectKernel, extIds, apiPort);
+  setupProfile({ profile, workspace, injectKernel, log, extPort, extraPatch });
+  const extInfo = await provisionExtensions({ data, profile, extIds, apiPort: extPort });
   if (extIds.length) log(`provisioned extensions: ${extInfo.ids.join(',')} apiPort=${extInfo.apiPort}`);
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({
-    roostHost: { enabled: true, url: hostCfg.url, token: hostCfg.token, transport: 'sse', autoStart: false },
-    review: { enabled: false },
-    ...extraConfig,
-  }, null, 2), 'utf8');
+  writeSandboxConfig({ data, hostCfg, injectKernel, program, extraConfig });
   if (preStart) await preStart({ sandbox, data, profile, program });
   fs.cpSync(path.join(UNPCK, 'resources/roost-qq'), program, { recursive: true });
-  writePanelFixture(sandbox, program, frameworkPort, hostCfg.token);
-  return { sandbox, data, profile, program, installation, workspace };
+  writePanelProgram(program, panelPort);
+  writePanelFixture(sandbox, program, { frameworkPort, hostToken: hostCfg.token, panelPort });
+  return { sandbox, data, profile, program, installation, workspace, apiPort: extPort,
+    kernelMode: injectKernel ? 'injected' : 'builtin' };
 }
 
 function envOf(ctx) {
@@ -181,7 +249,10 @@ function envOf(ctx) {
     NARB_NATIVE_CACHE_DIR: path.join(ctx.sandbox, 'cache'),
     ROOST_HOME: ctx.program, DSH_ROOST_DATA: ctx.data,
     ROOST_DESKTOP_WORKSPACE_ROOT: ctx.workspace, ROOST_DESKTOP_DATA_ROOT: path.join(ctx.sandbox, 'data'),
-    ROOST_DESKTOP_QQ_DIR: ctx.program, ROOST_DESKTOP_MANAGED: '1',
+    ROOST_DESKTOP_QQ_DIR: ctx.program,
+    // 受管模式把 dsh-roost 钉死为安装包内置副本（app-boot installationOnlyPackage），
+    // 注入被测内核时必须走非受管解析，profile/node_modules 里的副本才会被选中。
+    ...(ctx.kernelMode === 'builtin' ? { ROOST_DESKTOP_MANAGED: '1' } : {}),
     DEEPSEEK_BASE_URL: 'http://127.0.0.1:18080/@roost-mock-live/mock/v1',
     DEEPSEEK_API_KEY: 'local-test-key', ROOST_MOCK_API_KEY: 'local-test-key',
     DSH_DESKTOP_DIAGNOSTIC_FILE: path.join(ctx.sandbox, 'diagnostic.txt'),
@@ -243,6 +314,7 @@ export async function startChainRuntime({ prefix = 'v040-matrix-', extraPatch = 
     throw e;
   }
   return { sandbox: ctx.sandbox, data: ctx.data, profile: ctx.profile, api,
+    apiPort: ctx.apiPort, kernelMode: ctx.kernelMode,
     dshFetch: dshFetchOf(ready), sendMessage: sendMessageOf(api), stop: cleanup,
     hostCfg, manifest: readManifest() };
 }

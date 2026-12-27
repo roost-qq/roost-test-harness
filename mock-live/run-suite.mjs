@@ -136,6 +136,7 @@ function runStep(name, script, extraEnv = {}, outRel = null, runner = null) {
 }
 
 const KERNEL_MODE = has('--builtin') ? 'builtin' : 'injected';
+const KERNEL_ENV = { V040_INJECT_KERNEL: KERNEL_MODE === 'injected' ? '1' : '0' };
 
 async function main() {
   const results = [];
@@ -176,9 +177,9 @@ async function main() {
       results.push(runStep('属性测试 + pass^3（360 组策略）', 'v040/property-test.mjs', {}, 'property-test.json'));
       results.push(runStep('黄金集 golden-v1 回归门禁', 'v040/golden-suite.mjs', {}, 'golden-v1.json'));
       results.push(runStep('三层可测性矩阵（提示词/实发工具/调用结果）',
-        'v040/prompt-tool-result-matrix.mjs', {}, 'prompt-tool-result-matrix.json', [NODE24, [TSX_CLI]]));
+        'v040/prompt-tool-result-matrix.mjs', KERNEL_ENV, 'prompt-tool-result-matrix.json', [NODE24, [TSX_CLI]]));
       results.push(runStep('扩展三层矩阵（扩展工具下发/权限/结果链/装卸 diff）',
-        'v040/ext-tool-matrix.mjs', {}, 'ext-tool-matrix.json', [NODE24, [TSX_CLI]]));
+        'v040/ext-tool-matrix.mjs', KERNEL_ENV, 'ext-tool-matrix.json', [NODE24, [TSX_CLI]]));
     }
 
     const merged = { steps: results.flatMap(r => (r.report ? readReport(r.report)?.steps || [] : [])) };

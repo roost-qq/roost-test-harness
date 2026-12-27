@@ -125,7 +125,8 @@ async function runRound(cases, dryRun, resolvePolicy) {
   try {
     const started = await startMatrixRuntime(cases, dryRun);
     rt = started.rt; env = started.env;
-    report.host = { sandbox: rt.sandbox, owners: rt.hostCfg.owners, manifestCount: rt.manifest.count, dryRun };
+    report.host = { sandbox: rt.sandbox, owners: rt.hostCfg.owners, manifestCount: rt.manifest.count, dryRun,
+      kernelMode: rt.kernelMode, apiPort: rt.apiPort };
     const status = await rt.dshFetch('/status');
     log(`host status: capabilitiesEnabled=${status?.capabilitiesEnabled}`);
     const runCtx = { pool: rt.manifest.names || [], resolvePolicy, dryRun };
